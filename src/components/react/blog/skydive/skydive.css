@@ -47,6 +47,16 @@
   animation: sd-dash 600ms linear infinite;
 }
 
+/* A recording is light, also on a dark page. */
+.sd-video {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  border: 1.4px solid var(--line);
+  border-radius: 10px;
+}
+
 /* The clock line of a timeline. */
 .sd-now {
   stroke: var(--ink);

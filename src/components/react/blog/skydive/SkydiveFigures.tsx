@@ -999,24 +999,29 @@ export function MovedScreen() {
 /* 9. Only the changed part goes to the model                          */
 /* ------------------------------------------------------------------ */
 
-// Places on the 1280x800 test page, from the log of one run.
-const PART = { x: 776, y: 8, w: 500, h: 792 }
-const SCREEN_SCALE = 0.25
+// Places on the 1280x800 test page. `part` is what the model gets, and
+// `zoom` is how much it is enlarged.
 const CHANGES = [
   {
     label: 'The form opens',
     fresh: { x: 800, y: 56, w: 452, h: 744 },
-    note: 'A whole panel is new, so the model gets it as part #1.',
+    part: { x: 634, y: 0, w: 646, h: 800 },
+    zoom: 1,
+    note: 'The new panel is as high as the screen, so there is no room to enlarge it.',
   },
   {
     label: 'The list opens',
     fresh: { x: 829, y: 144, w: 423, h: 242 },
-    note: 'The list fits in part #1, so the model gets part #1 again.',
+    part: { x: 640, y: 65, w: 640, h: 400 },
+    zoom: 2,
+    note: 'Only the list is new, so the model gets a quarter of the screen, twice as large.',
   },
   {
     label: 'The page asks for a PO number',
     fresh: { x: 829, y: 318, w: 423, h: 86 },
-    note: 'Only the PO field is new. The text says that the buttons moved down.',
+    part: { x: 640, y: 150, w: 640, h: 400 },
+    zoom: 2,
+    note: 'The PO field is new and the buttons moved down, so the part shows both.',
   },
 ]
 
@@ -1025,16 +1030,18 @@ function OrderPage({
   left,
   top,
   step,
+  scale,
 }: {
   left: number
   top: number
   step: number
+  scale: number
 }) {
   const at = (x: number, y: number, w: number, h: number) => ({
-    x: left + x * SCREEN_SCALE,
-    y: top + y * SCREEN_SCALE,
-    w: w * SCREEN_SCALE,
-    h: h * SCREEN_SCALE,
+    x: left + x * scale,
+    y: top + y * scale,
+    w: w * scale,
+    h: h * scale,
   })
   const buttons = step === 2 ? 468 : 363
   return (
@@ -1066,7 +1073,7 @@ function OrderPage({
             <path
               key={y}
               className="ink-stroke"
-              d={`M${left + 845 * SCREEN_SCALE} ${top + (y + 8) * SCREEN_SCALE}h${y === 274 ? 34 : 24}`}
+              d={`M${left + 845 * scale} ${top + (y + 8) * scale}h${y === 274 ? 34 : 24}`}
             />
           ))
         : null}
@@ -1075,7 +1082,7 @@ function OrderPage({
   )
 }
 
-const box = ({ x, y, w, h }: typeof PART): [number, number, number, number] => [
+const box = ({ x, y, w, h }: (typeof CHANGES)[number]['fresh']): [number, number, number, number] => [
   x,
   y,
   w,
@@ -1085,12 +1092,11 @@ const box = ({ x, y, w, h }: typeof PART): [number, number, number, number] => [
 /** The whole screen next to the one part that the model gets. */
 export function OnlyTheChange() {
   const [step, setStep] = useState(0)
+  const { part, zoom, note } = CHANGES[step]
   const top = 44
-  const partLeft = 450
-  const part = {
-    w: PART.w * SCREEN_SCALE,
-    h: PART.h * SCREEN_SCALE,
-  }
+  const partLeft = 385
+  const partScale = 0.1875 * zoom
+  const partSize = { w: part.w * partScale, h: part.h * partScale }
 
   return (
     <Figure
@@ -1108,19 +1114,19 @@ export function OnlyTheChange() {
               onClick: () => setStep(index),
             }))}
           />
-          <span className="fig-caption-after">{CHANGES[step].note}</span>
+          <span className="fig-caption-after">{note}</span>
         </>
       }
     >
       <svg
         className="sd-fig"
-        viewBox="0 0 640 264"
+        viewBox="0 0 640 250"
         role="img"
-        aria-label="On the left, the whole screen of the test page, with a table of invoices and a form panel on the right side. On the right, the only picture that the model gets: the form panel, with the new content marked. The table did not change, so it is not sent."
+        aria-label="On the left, the whole screen of the test page, with a table of invoices and a form panel on the right side. On the right, the only picture that the model gets: the area around the new content, enlarged. The rest did not change, so it is not sent."
       >
         <defs>
           <clipPath id="sd-part">
-            <rect x={partLeft} y={top} width={part.w} height={part.h} />
+            <rect x={partLeft} y={top} width={partSize.w} height={partSize.h} />
           </clipPath>
         </defs>
         <T x={30} y={28} bold size={13}>
@@ -1129,21 +1135,58 @@ export function OnlyTheChange() {
         <T x={partLeft} y={28} bold size={13}>
           What the model gets
         </T>
-        <Outline x={30} y={top} w={320} h={200} />
-        <OrderPage left={30} top={top} step={step} />
+        <Outline x={30} y={top} w={300} h={188} />
+        <OrderPage left={30} top={top} step={step} scale={0.234} />
         <g clipPath="url(#sd-part)">
           <OrderPage
-            left={partLeft - PART.x * SCREEN_SCALE}
-            top={top - PART.y * SCREEN_SCALE}
+            left={partLeft - part.x * partScale}
+            top={top - part.y * partScale}
             step={step}
+            scale={partScale}
           />
         </g>
-        <Outline x={partLeft} y={top} w={part.w} h={part.h} />
-        <Arrow d="M362 144H438" />
-        <T x={400} y={134} anchor="middle" size={11}>
-          part #1
-        </T>
+        <Outline x={partLeft} y={top} w={partSize.w} h={partSize.h} />
+        <Arrow d="M338 118H376" />
       </svg>
+    </Figure>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+/* 10. Recordings                                                      */
+/* ------------------------------------------------------------------ */
+
+/** A recording of a real run. It loads and plays only when asked. */
+export function Recording({
+  name,
+  title,
+  width = 1600,
+  height = 760,
+  label,
+  children,
+}: {
+  name: string
+  title: string
+  width?: number
+  height?: number
+  label: string
+  children: ReactNode
+}) {
+  return (
+    <Figure bleed title={title} caption={children}>
+      <video
+        className="sd-video"
+        controls
+        muted
+        playsInline
+        preload="none"
+        poster={`/videos/${name}.jpg`}
+        width={width}
+        height={height}
+        aria-label={label}
+      >
+        <source src={`/videos/${name}.mp4`} type="video/mp4" />
+      </video>
     </Figure>
   )
 }

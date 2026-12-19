@@ -20,6 +20,7 @@ import {
   OneSession,
   OnlyTheChange,
   OpenLoopTrace,
+  Recording,
   TakeTheMouse,
   TaskTime,
 } from "@/components/react/blog/skydive/SkydiveFigures";
@@ -28,7 +29,7 @@ OpenAI released [Skydive](https://openai.com/index/meet-skydive/) on December 14
 
 OpenAI's post explains the idea but not much of the plumbing, so I also took apart the Mac app that ships inside ChatGPT (build 26.1217), its linked frameworks, its imports and the text inside the binary. For what goes over the wire, I used the [protocol notes](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md) of an open source client that talks to the same service. Text in a binary shows that the code exists, not that OpenAI has it switched on for everyone, so keep that in mind for the smaller details.
 
-In this post, we will go through how the model sees your screen, how its commands come back, what happens when you and the model both want the mouse, and where the safety checks sit. Then we will build our own small version of the loop with DeepSeek V4.1 Flash, one that only shows the model what changed on the screen, and look at what it really sends and how long each part takes.
+In this post, we will go through how the model sees your screen, how its commands come back, what happens when you and the model both want the mouse, and where the safety checks sit. Then we will build our own small version of the loop with DeepSeek V4.1 Flash, one that only shows the model what changed on the screen, let it use a real Mac app, and look at what it really sends and how long each part takes.
 
 ## The screenshot loop
 
@@ -215,7 +216,7 @@ The gap between the two is expected. The app and the website take the same time 
 
 ## Build a small one yourself
 
-The loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is a headless Chrome with a local invoice form (so it can't break anything), the model is DeepSeek V4.1 Flash on Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
+The loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is first a headless Chrome with a local invoice form (so it can't break anything), and later a real window on my Mac, the model is DeepSeek V4.1 Flash on Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
 
 The model gets one picture and only three commands:
 
@@ -290,6 +291,16 @@ Now the click can move with its button. The loop goes to the new place, checks t
 1519 ms  click 307,182
 ```
 
+<Recording
+  name="2026-skydive-follow"
+  title="The same page and the same model, four times slower"
+  width={1280}
+  height={396}
+  label="Two recordings side by side. The banner closes while the model is thinking. Without a check, the last click lands on Delete invoice. With the check, the last click follows the button and saves the invoice."
+>
+  The long wait for the model is cut, and the pointer is drawn in afterwards, since a headless browser has none.
+</Recording>
+
 In 20 runs each, both ways saved the right invoice every time. Looking again took 4.3 seconds in the median run, and following the button took 3.0, because there's no second request.
 
 There's one thing it can't fix. While I was still working on this, the model once aimed at "Delete invoice" in the old picture by itself, and the loop followed that button perfectly and deleted the invoice. The check only knows that the target is the same one, not that it's the right one. So for anything you can't undo, you still need a confirmation.
@@ -302,34 +313,68 @@ We already have the comparison, so we can send only the part that's new, and say
 
 <OnlyTheChange />
 
-The model clicks inside a part with `click #1 267,463`, and the loop adds the position of the part itself. This way the model never has to do the maths between a small picture and the whole screen.
+The model clicks inside a part with `click #3 719,398`, and the loop works out where that is on the screen. This way the model never has to do the maths between a small picture and the whole screen.
 
 This is the text that goes with the picture when the PO number shows up:
 
 ```text
 The commands ran.
-The content between x 829 and 1252, y 333 and 508, moved down by 105 pixels.
-This is part #1, 500x792 pixels. New in it: x 53 to 302, y 310 to 396.
+This is part #3, 1180x772 pixels. New in it: x 306 to 1134, y 182 to 588.
 ```
 
 My first version cut out exactly the pixels that changed, and it was bad. The model got lost between a lot of tiny pictures, and clicked next to things. What made it work:
 
-- **Parts can't be too small** - In a tight crop, the same model missed by 10 to 25 pixels, and in a part of around 500x740 it was as good as on the full screen. So every part gets its surroundings too, which also tells the model what it's looking at.
-- **Parts stay where they are** - If a new change fits in a part the model already has, send that same part again. When the crop moved a bit every time, the model mixed up places from the older one.
+- **Enlarge the part** - The model points much better in a large picture. So a part is at least a quarter of the screen, and it's enlarged to the size of a full screenshot. It costs the same tokens as the whole screen, but all of them go to the place where something happened.
+- **Keep the parts where they are** - If a new change fits in a part the model already has, send that same part again. When the crop moved a bit every time, the model mixed up places from the older one.
 - **Nothing changed is also news** - If a click had no effect, the model gets the whole screen again, as it's probably lost.
 - **A blinking cursor is not a change** - Otherwise every text field is news, twice a second.
 
-<NumberBand value="15 of 15" note="11 with full pictures">
+I measured the first one with a menu and a button in two recorded screens. On the whole screen, the same model was up to 21 pixels too high or too low. In the enlarged part, 19 of the 20 answers were within 4 pixels. A row in a menu is 24 pixels high, so that's the difference between the right customer and the one below it.
+
+<NumberBand value="15 of 15" note="13 with full pictures">
   runs sent the right invoice when the model got only the changed parts. Both had the same check before each click.
 </NumberBand>
 
-I expected it to be faster, but it wasn't. A part costs around 250 tokens where the full screen costs 650, but the model also took a few more turns with it, so the time and the total tokens came out about the same, 18 seconds against 17. What it gives you is a model that notices. In the full picture runs that failed, it mostly aimed a little too low, clicked an empty spot, and then clicked the same spot again, as nobody told it that nothing had changed. A part is easier to aim in, and the loop says it when a click did nothing.
+I expected it to be faster too, but it wasn't. The model took a few more turns with the parts, so a run was 25 seconds against 20, and used more tokens. What you get for it is better aim, and a model that notices. In the full picture runs that failed, it usually clicked an empty spot a little too low, and then clicked the same spot again, as nobody told it that nothing had changed.
+
+### Now on a real Mac
+
+A browser page is the easy case, so I also gave the loop a real app window. The model part stays the same, only the screen is different. It's a small Swift program next to the loop, which uses the same two frameworks as the Skydive app:
+
+- **ScreenCaptureKit for the eyes** - It sends a new frame only when the pixels change, so the newest one is always ready in memory, and a look takes 3 milliseconds. The mouse pointer is left out, or every move would look like a change.
+- **Core Graphics for the hands** - The pointer moves in small steps to the place and clicks. The keys go only to this one app, so nothing gets typed into your chat by accident.
+
+I also didn't want a model to see my whole desktop. So it captures the windows of one app and nothing else, and before each click it checks that this app is really what's in front at that point. This helped sooner than I thought. In the first run macOS opened its own permission dialog right over the app, and the loop refused to click there.
+
+<Recording
+  name="2026-skydive-mac"
+  title="DeepSeek V4.1 Flash in a native Mac app, in real time"
+  label="A recording of a small invoice app on a Mac. The pointer opens a new invoice, picks Northwind Ltd in a menu, fills in the fields, enters the PO number that the app asks for, and confirms the dialog. A panel next to it shows the picture that the model gets and the commands that it sends."
+>
+  On the left is the app, on the right is what the model gets and what it sends back.
+</Recording>
+
+The customer list is a real macOS menu here, and the dialog at the end is a real alert, each with its own window. The model doesn't care, they are just new pixels.
+
+Then there's the part from before, where you take the mouse. Every event the loop sends has a mark on it, so any event without the mark is you. When one comes in, the loop releases the button, stops the reply, and waits until you've been quiet for one and a half seconds. After that the model gets a new look, and the text says what already ran. Pressing Esc twice ends it.
+
+<Recording
+  name="2026-skydive-takeover"
+  title="Somebody takes the mouse in the middle"
+  label="A recording of the same app. After the customer is chosen, the pointer is moved in circles by somebody else. The loop stops, waits until the pointer is quiet, looks again, and then finishes the invoice."
+>
+  A small script plays the person here, with normal mouse events that don't have the mark.
+</Recording>
+
+All ten runs of this version sent the right invoice, and in three of them the mouse was taken away in the middle.
+
+But it's not good at everything. I also asked it for a simple sum in the macOS Calculator, and it failed each time. The window is tiny, the keys are close together, and one wrong key is enough. It pressed the right kind of keys in the wrong places, and then tried to repair the sum and made it worse. The loop can tell the model what changed, but it can't give it a better aim than it has.
 
 ### What's still missing
 
-This is still a script with pictures, not a live session. With a normal chat API each picture is a new request, the model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.
+Even on the Mac, this is still a script with pictures, not a live session. With a normal chat API each picture is a new request, the model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.
 
-It's starting to come to open models. [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime) takes in a video stream and writes text at the same time, but it's not trained to control a computer, and [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/) can process frames as they arrive, but it only answers when you send a question. [OpenSkydive-9B](https://openskydive.ai/) does the controlling part, it's an early preview of a small model that watches live frames and moves the mouse. So the pieces are there, and the rest of it, the clock, the command lines, the diff, the stale check and the release of held keys, is normal code you can write today.
+It's starting to come to open models. [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime) takes in a video stream and writes text at the same time, but it's not trained to control a computer, and [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/) can process frames as they arrive, but it only answers when you send a question. [OpenSkydive-9B](https://openskydive.ai/) does the controlling part, it's an early preview of a small model that watches live frames and moves the mouse. So the pieces are there, and the rest of it, the clock, the command lines, the diff, the stale check and giving the mouse back, is normal code you can write today.
 
 ## When would you use it
 
