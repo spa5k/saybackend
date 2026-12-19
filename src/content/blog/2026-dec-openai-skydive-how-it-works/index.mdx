@@ -18,6 +18,7 @@ import {
   LoopVsStream,
   MovedScreen,
   OneSession,
+  OnlyTheChange,
   OpenLoopTrace,
   TakeTheMouse,
   TaskTime,
@@ -25,9 +26,9 @@ import {
 
 OpenAI released [Skydive](https://openai.com/index/meet-skydive/) on December 14, it's a new way for ChatGPT to use your computer. You talk or type, and it moves the mouse and types on your desktop, pretty much at the speed of a person, sometimes faster. The model behind it is GPT-6.1 Terra, the same one you could already use for computer use in ChatGPT, so most of the speed comes from everything around the model, and that's the part I wanted to understand.
 
-OpenAI's post explains the idea but not much of the plumbing, so I also took apart the Mac app that ships inside ChatGPT (build 26.1217), its linked frameworks, its imports and the text inside the binary. Then there's [freefall](https://github.com/colonelpanic8/freefall), an open source client that talks to the same service, and its author wrote down what goes over the wire. Text in a binary shows that the code exists, not that OpenAI has it switched on for everyone, so keep that in mind for the smaller details.
+OpenAI's post explains the idea but not much of the plumbing, so I also took apart the Mac app that ships inside ChatGPT (build 26.1217), its linked frameworks, its imports and the text inside the binary. For what goes over the wire, I used the [protocol notes](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md) of an open source client that talks to the same service. Text in a binary shows that the code exists, not that OpenAI has it switched on for everyone, so keep that in mind for the smaller details.
 
-In this post, we will go through how the model sees your screen, how its commands come back, what happens when you and the model both want the mouse, and where the safety checks sit. Then we will build a small open version of the loop with DeepSeek V4.1 Flash, and look at what it really sends and how long each part takes.
+In this post, we will go through how the model sees your screen, how its commands come back, what happens when you and the model both want the mouse, and where the safety checks sit. Then we will build our own small version of the loop with DeepSeek V4.1 Flash, one that only shows the model what changed on the screen, and look at what it really sends and how long each part takes.
 
 ## The screenshot loop
 
@@ -62,7 +63,7 @@ WebRTC is a good fit here, because for live media an old frame has no value. If 
 
 ### What the app sends first
 
-To start a session, the app sends a WebRTC offer to ChatGPT's server, and with it goes a description of what this client can do. This is the one freefall sends, shortened:
+To start a session, the app sends a WebRTC offer to ChatGPT's server, and with it goes a description of what this client can do. This is what the open client sends, shortened:
 
 ```json
 {
@@ -180,7 +181,7 @@ There's also a setting for whose pointer it uses. It can take over the system cu
 
 ## It answers by drawing
 
-Skydive listens to your voice, but it does not talk back. The replies are drawn on top of your screen, as text, circles and lines, and these are the same kind of commands as a click, on the same channel. Freefall's live voice tests got these drawn replies with no audio packets coming back at all.
+Skydive listens to your voice, but it does not talk back. The replies are drawn on top of your screen, as text, circles and lines, and these are the same kind of commands as a click, on the same channel. In the open client's voice tests, the drawn replies came with no audio packets at all.
 
 It's a nice choice, since the answer to "where is this setting" is a circle around it. The app hides its own windows from the captured video by default, so the model doesn't get confused by its own panels.
 
@@ -214,13 +215,7 @@ The gap between the two is expected. The app and the website take the same time 
 
 ## Build a small one yourself
 
-There are already a few open projects around this, and they solve different parts of it. Two of them are even called freefall, so be careful which one you clone:
-
-- **[freefall by colonelpanic8](https://github.com/colonelpanic8/freefall)** - the one I used for the protocol. It's an open client for Linux, Windows and Android, but the model behind it is still OpenAI's, so you need an account with Skydive.
-- **[freefall by walidboulanouar](https://github.com/walidboulanouar/freefall)** and **[Opensky](https://github.com/saadkamal/opensky)** - desktop agents where you bring your own model, hosted or local. This is where I would start if you just want to use one.
-- **[OpenSkydive-9B](https://openskydive.ai/)** - an open 9B model that watches live frames and moves the mouse, with a slower model next to it for the planning. It's an early preview and needs an NVIDIA GPU, but it's the closest to the real idea.
-
-But the loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is a headless Chrome with a local invoice form (so it can't break anything), the model is DeepSeek V4.1 Flash on Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
+The loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is a headless Chrome with a local invoice form (so it can't break anything), the model is DeepSeek V4.1 Flash on Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
 
 The model gets one picture and only three commands:
 
@@ -273,13 +268,68 @@ Then I tried the stale click from before. The page starts with a banner on top, 
   runs deleted the invoice when the page moved and the script did not look. The model was right each time, just about an older picture.
 </NumberBand>
 
-The fix is a cheap version of the freshness check. Before each click, take a new screenshot, and compare the few pixels around the target with the picture the model saw. If they're different, skip the rest, stop the reply, and send a new picture with a message like the one from Skydive, what already ran and not to repeat it blindly. It took 3.1 seconds with the second look, and no invoice was deleted.
+The fix is a cheap version of the freshness check. Before each click, take a new screenshot, and compare the pixels around the target with the picture the model saw. If they're different, skip the rest, stop the reply, and send a new picture with a message like the one from Skydive, what already ran and not to repeat it blindly.
+
+It works, but we are asking the model again just because a banner closed. The buttons are all still there, only 54 pixels higher, and we don't need a model to find that out.
+
+### Let the click follow the button
+
+Both pictures are just arrays of pixels, so we can compare them ourselves. When content only moved, the same short pieces of a row show up again in the new picture at some other height. So every piece votes for how far it moved, and if enough of them agree, that's the shift:
+
+```js
+const old = places.get(key) // where this piece was in the old picture
+votes.set(y - old, (votes.get(y - old) ?? 0) + 1)
+```
+
+Pieces in one plain colour don't get to vote, and neither do the ones which were in the old picture twice, since they could have come from anywhere.
+
+Now the click can move with its button. The loop goes to the new place, checks that the pixels there are the same as the ones the model pointed at, and clicks. If they're not the same, it stops and asks, like before.
+
+```text
+1514 ms  followed to 307,128
+1519 ms  click 307,182
+```
+
+In 20 runs each, both ways saved the right invoice every time. Looking again took 4.3 seconds in the median run, and following the button took 3.0, because there's no second request.
+
+There's one thing it can't fix. While I was still working on this, the model once aimed at "Delete invoice" in the old picture by itself, and the loop followed that button perfectly and deleted the invoice. The check only knows that the target is the same one, not that it's the right one. So for anything you can't undo, you still need a confirmation.
+
+### Only show what changed
+
+The form above fits in one picture, but most tasks don't. So I made a longer one: open a new invoice, pick the customer from a list, fill in the hours and the rate, and send it. Then the page asks for a PO number, pushes the buttons down, and opens a dialog to confirm. The model has to look again after nearly every step, and each time most of the screen is the same as before.
+
+We already have the comparison, so we can send only the part that's new, and say in text what happened to it. Step through it below.
+
+<OnlyTheChange />
+
+The model clicks inside a part with `click #1 267,463`, and the loop adds the position of the part itself. This way the model never has to do the maths between a small picture and the whole screen.
+
+This is the text that goes with the picture when the PO number shows up:
+
+```text
+The commands ran.
+The content between x 829 and 1252, y 333 and 508, moved down by 105 pixels.
+This is part #1, 500x792 pixels. New in it: x 53 to 302, y 310 to 396.
+```
+
+My first version cut out exactly the pixels that changed, and it was bad. The model got lost between a lot of tiny pictures, and clicked next to things. What made it work:
+
+- **Parts can't be too small** - In a tight crop, the same model missed by 10 to 25 pixels, and in a part of around 500x740 it was as good as on the full screen. So every part gets its surroundings too, which also tells the model what it's looking at.
+- **Parts stay where they are** - If a new change fits in a part the model already has, send that same part again. When the crop moved a bit every time, the model mixed up places from the older one.
+- **Nothing changed is also news** - If a click had no effect, the model gets the whole screen again, as it's probably lost.
+- **A blinking cursor is not a change** - Otherwise every text field is news, twice a second.
+
+<NumberBand value="15 of 15" note="11 with full pictures">
+  runs sent the right invoice when the model got only the changed parts. Both had the same check before each click.
+</NumberBand>
+
+I expected it to be faster, but it wasn't. A part costs around 250 tokens where the full screen costs 650, but the model also took a few more turns with it, so the time and the total tokens came out about the same, 18 seconds against 17. What it gives you is a model that notices. In the full picture runs that failed, it mostly aimed a little too low, clicked an empty spot, and then clicked the same spot again, as nobody told it that nothing had changed. A part is easier to aim in, and the loop says it when a click did nothing.
 
 ### What's still missing
 
 This is still a script with pictures, not a live session. With a normal chat API each picture is a new request, the model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.
 
-It's starting to come to open models. [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime) takes in a video stream and writes text at the same time, but it's not trained to control a computer, and [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/) can process frames as they arrive, but it only answers when you send a question. OpenSkydive-9B does the controlling part. So the pieces are there, and the rest of it, the clock, the command lines, the stale check and the release of held keys, is normal code you can write today.
+It's starting to come to open models. [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime) takes in a video stream and writes text at the same time, but it's not trained to control a computer, and [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/) can process frames as they arrive, but it only answers when you send a question. [OpenSkydive-9B](https://openskydive.ai/) does the controlling part, it's an early preview of a small model that watches live frames and moves the mouse. So the pieces are there, and the rest of it, the clock, the command lines, the diff, the stale check and the release of held keys, is normal code you can write today.
 
 ## When would you use it
 
@@ -287,7 +337,7 @@ Skydive is for things that only have a screen, like a desktop app with no API, s
 
 It also needs your screen while it works, and the listening time counts toward your usage as well. For the privacy part, OpenAI says it does not store the video or the audio, but it can keep a transcript, a text summary of the screen and a record of the actions when a safety check flags something.
 
-What I like most here is that the model is not a new one, OpenAI changed the loop around it. And most of these ideas are not tied to a desktop: run each command as soon as it's complete, give every picture and every result a time, skip the rest after an interrupt, and tell the model what may already have happened. Any agent harness can use these.
+What I like most here is that the model is not a new one, OpenAI changed the loop around it. And most of these ideas are not tied to a desktop: run each command as soon as it's complete, give every picture and every result a time, show the model what changed, skip the rest after an interrupt, and tell the model what may already have happened. Any agent harness can use these.
 
 ## Sources
 
@@ -295,9 +345,9 @@ What I like most here is that the model is not a new one, OpenAI changed the loo
 - [Skydive in the GPT-6.1 Terra system card](https://deploymentsafety.openai.com/gpt-6-1-terra/skydive)
 - [Skydive in the OpenAI Help Center](https://help.openai.com/articles/20001745)
 - [Skydive documentation](https://learn.chatgpt.com/codex/features/skydive)
-- [freefall, an open source client](https://github.com/colonelpanic8/freefall), and its [protocol notes](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md)
+- [Protocol notes of the open source client freefall](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md)
 - [The open loop in this post, `examples/skydive-loop`](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop)
-- [OpenSkydive](https://openskydive.ai/ecosystem/), [Opensky](https://github.com/saadkamal/opensky) and [freefall for any model](https://github.com/walidboulanouar/freefall)
+- [OpenSkydive](https://openskydive.ai/)
 - [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime)
 - [Streaming video input in vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/)
 - [DeepSeek V4.1 Flash on Fireworks](https://fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash)
