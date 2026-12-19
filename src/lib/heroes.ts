@@ -28,6 +28,7 @@ const heroes: Partial<Record<string, MotifSpec>> = {
   '2026-dec-cliproxyapi-setup-fixes': { name: 'route' },
   '2026-dec-golang-dockerfile-best-practices': { name: 'layers' },
   '2026-dec-uuidv7-postgres-functions-size': { name: 'bits' },
+  '2026-dec-openai-skydive-how-it-works': { name: 'live' },
   '2026-nov-code-mode-explained': { name: 'sandbox', accent: 0 },
   '2026-nov-code-mode-pi': { name: 'sandbox', accent: 1 },
   '2026-nov-code-mode-claude-code': { name: 'sandbox', accent: 2 },

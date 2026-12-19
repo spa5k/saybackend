@@ -1,0 +1,80 @@
+@import '../widget.css';
+
+/* Controls under the Skydive figures. */
+.sd-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 0 6px;
+  padding: 0;
+}
+
+.sd-controls::before {
+  content: none;
+}
+
+.sd-controls input[type='range'] {
+  width: min(420px, 100%);
+  accent-color: var(--ink);
+}
+
+@media (pointer: coarse) {
+  .sd-controls button {
+    min-height: 40px;
+  }
+}
+
+.sd-fig rect,
+.sd-fig circle,
+.sd-fig text,
+.sd-fig path {
+  transition:
+    opacity 250ms ease,
+    fill 250ms ease;
+}
+
+/* A path that carries something now. */
+.sd-path {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.4;
+}
+
+.sd-path.is-live {
+  stroke: var(--ink);
+  stroke-dasharray: 6 5;
+  animation: sd-dash 600ms linear infinite;
+}
+
+/* The clock line of a timeline. */
+.sd-now {
+  stroke: var(--ink);
+  stroke-width: 1.6;
+}
+
+/* The time since the newest picture. */
+.sd-gap {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.4;
+}
+
+@keyframes sd-dash {
+  to {
+    stroke-dashoffset: -11;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd-path.is-live {
+    animation: none;
+  }
+
+  .sd-fig rect,
+  .sd-fig circle,
+  .sd-fig text,
+  .sd-fig path {
+    transition: none;
+  }
+}

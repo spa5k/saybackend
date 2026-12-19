@@ -1,0 +1,306 @@
+---
+title: "How OpenAI's Skydive Works"
+seoTitle: "How OpenAI Skydive Works: Live Video, a WebRTC Session and Streamed Commands"
+description: "How Skydive controls a computer so fast: what goes over its WebRTC session, commands that run while the model still writes them, stale clicks, and a small open version of the loop with measured runs."
+date: "2026-12-20"
+draft: true
+ogImage: "/images/2026-openai-skydive-og.png"
+slug: "openai-skydive-how-it-works"
+tags:
+  - "ai"
+  - "agents"
+---
+
+import { NumberBand } from "@/components/paper/NumberBand";
+import {
+  ActionGate,
+  CommandStream,
+  LoopVsStream,
+  MovedScreen,
+  OneSession,
+  OpenLoopTrace,
+  TakeTheMouse,
+  TaskTime,
+} from "@/components/react/blog/skydive/SkydiveFigures";
+
+OpenAI released [Skydive](https://openai.com/index/meet-skydive/) on December 14, it's a new way for ChatGPT to use your computer. You talk or type, and it moves the mouse and types on your desktop, pretty much at the speed of a person, sometimes faster. The model behind it is GPT-6.1 Terra, the same one you could already use for computer use in ChatGPT, so most of the speed comes from everything around the model, and that's the part I wanted to understand.
+
+OpenAI's post explains the idea but not much of the plumbing, so I also took apart the Mac app that ships inside ChatGPT (build 26.1217), its linked frameworks, its imports and the text inside the binary. Then there's [freefall](https://github.com/colonelpanic8/freefall), an open source client that talks to the same service, and its author wrote down what goes over the wire. Text in a binary shows that the code exists, not that OpenAI has it switched on for everyone, so keep that in mind for the smaller details.
+
+In this post, we will go through how the model sees your screen, how its commands come back, what happens when you and the model both want the mouse, and where the safety checks sit. Then we will build a small open version of the loop with DeepSeek V4.1 Flash, and look at what it really sends and how long each part takes.
+
+## The screenshot loop
+
+Computer use till now was the same tool-call loop as every other agent. The model asks for a screenshot, the app takes one and sends it, the model looks at it and answers with an action, the app runs it, and then the model asks for the next screenshot to see what happened.
+
+There are two problems with this:
+
+- **Every step is a full round trip** - Clicking a menu, then an item in it, then a button in the dialog that opens, is at least three pictures, three requests and three answers.
+- **The model is blind in between** - It only knows the screen as it was when the picture was taken. If a page finishes loading half a second later, or a popup opens, it finds out in the next turn.
+
+In Skydive, the app sends a live video of the whole desktop, and it keeps sending it while the model thinks and while the mouse is moving. The model does not ask to look anymore, it's always looking. Drag the clock in the diagram below to see the difference.
+
+<LoopVsStream />
+
+It also changes what the model can do, not just how fast it is. It can watch a progress bar, or wait for a video to reach some point, since it now gets a sense of time passing, which a set of separate screenshots never gave it.
+
+## One session for everything
+
+So how does the video get there? The app opens one WebRTC session, the same technology that runs video calls in your browser. The only third-party framework bundled in the app is LiveKit's WebRTC build, and the rest is a native Swift app on top of macOS's own frameworks, ScreenCaptureKit for the screen and VideoToolbox for the video.
+
+If you think about it, it's a video call where you share your screen, and the one on the other side can press your keys.
+
+<OneSession />
+
+There are three things in this session:
+
+- **Video** - the screen goes up as H.264, and it only goes in one direction.
+- **Voice** - your microphone goes up as Opus audio. There's no separate transcription step in front, the voice goes straight into the model as audio tokens, so it can start on the first part of a task while you are still saying the rest of it.
+- **Data channel** - a plain ordered channel with JSON messages. Commands come down, and the results go back up.
+
+WebRTC is a good fit here, because for live media an old frame has no value. If the network drops something, you want the newest picture, not a perfect copy of the one from a second ago. But for commands it's the opposite, a lost click or two clicks in the wrong order is a real problem, so these go on the ordered data channel.
+
+### What the app sends first
+
+To start a session, the app sends a WebRTC offer to ChatGPT's server, and with it goes a description of what this client can do. This is the one freefall sends, shortened:
+
+```json
+{
+  "session": {
+    "type": "skydive",
+    "computer": {
+      "platform": "macos",
+      "command_extensions": ["hangup"],
+      "drawing": { "supported": ["ink", "annotations.clear"] },
+      "reasoning_effort": "low",
+      "timing": {
+        "sleep_mode": "relative",
+        "client_monotonic": true,
+        "client_action_freshness": true
+      }
+    },
+    "context": "You are controlling a Linux desktop. ..."
+  },
+  "transport": { "type": "webrtc", "dcid": 0, "sdp": "..." }
+}
+```
+
+The server replies with its WebRTC answer, and once the data channel is open, it sends `session.created`. From there on, everything that's not video or audio is a small JSON event:
+
+- **From the app** - `input.text.append` when you type a request, `computer.command.results` after the commands run, and `computer.input.nack` when some input was rejected.
+- **From the server** - `computer.commands` with the actions, `computer.label.updated` for the short status text, and `computer.safety.started` and `computer.safety.finished` around a check.
+
+The events are kept small, the app refuses anything over 64 KB, and a typed request can't be more than 8 KB. `platform` matters more than it looks, since it picks the shortcuts and commands the model will use, and the `context` is where you describe your own desktop.
+
+### How the video is tuned
+
+The compiled code has some nice choices for the video as well. WebRTC normally starts slow and guesses how much your network can take, so the first seconds of a call are blurry. Skydive tells it to start from 2 Mbit/s, and turns on WebRTC's own probing made for screen sharing.
+
+It also turns off the automatic quality reduction. In a normal call, when the network or the CPU gets slow, WebRTC lowers the resolution or the frame rate by itself. For a face it's fine, but here the model needs to read small text and click on it, and the coordinates are pixels of that picture.
+
+And the model itself also had to change its side, OpenAI says they optimized the inference stack to take in audio and images in real time. There are no details on that part, so the model's side stays a black box in this post.
+
+## Commands run while the model is still writing
+
+Now when it comes to the actions, in a normal tool call the app waits for the whole JSON to be complete, then runs it, and then sends back the result. Skydive's replies are more like a small script, with one command after the other, and they're sent as a stream of updates. This is what one message looks like, shortened:
+
+```json
+{
+  "type": "computer.commands",
+  "updates": [
+    {
+      "op": "ready",
+      "command_id": "cmd_a",
+      "command": { "type": "computer.click", "x": 412, "y": 96 }
+    },
+    {
+      "op": "begin",
+      "command_id": "cmd_b",
+      "command": { "type": "computer.text" }
+    }
+  ]
+}
+```
+
+Each command has an `op`. `begin` says that a command has started, `delta` brings another piece of it, and `ready` means it's complete. A click makes no sense until you have its full coordinates, so the app waits for `ready` there. But text is different, half of a sentence can already be typed, and the app has a live typing path for that.
+
+<CommandStream />
+
+So by the time the model has finished its reply, the first half of it has already happened on your screen. The app then answers with one result for each command, whether it worked or not:
+
+```json
+{
+  "type": "computer.command.results",
+  "results": [
+    { "command_id": "cmd_a", "status": "succeeded", "timestamp": 2060000 },
+    { "command_id": "cmd_b", "status": "failed", "code": "execution_failed", "timestamp": 2060320 }
+  ],
+  "held_modifiers": []
+}
+```
+
+There's no screenshot in it and no text about what happened, only the status, the time in microseconds, and the modifier keys that are still held down. The model sees the effect in the video anyway.
+
+The commands are small on purpose. There's move, click, scroll, hold, press, release, text, wait, and some drawing ones. The coordinates are pixels in the picture the model sees, so the model points at what it sees, and the app works out where that is on your real display. A drag is made from these too, the instructions in the app tell the model to hold the mouse button, send one move to the destination and release, and the app fills in the path between the two points. This way the model writes three short lines, not fifty small moves.
+
+### How does it press the keys
+
+On the Mac side it's the usual set of APIs. The app posts mouse and keyboard events into macOS through Core Graphics, and it can also send an event to one specific app. It imports the Accessibility API as well, which can press a button directly without any mouse. That is also why it needs both Screen Recording and Accessibility permissions before it can do anything.
+
+## Which picture was that click for
+
+This is the part I find most interesting. In the old loop, the order was always clear, one picture, one action, next picture. Once everything is a stream, pictures are going up, commands are coming down, and they cross each other on the way. When a click arrives, it was decided on a picture that's already a bit old, and a click is just two numbers. If the window under these two numbers changed, it will happily click on whatever is there now.
+
+The app does a few things about it:
+
+- **A shared clock** - The client tells the server that it has its own monotonic clock, a clock that only goes forward. Results carry its timestamps, and the template for the model's context has the current time, the time of the frame, the round-trip time and the last confirmed commands. With all of these, the model can work out whether the picture in front of it was taken before or after its last click.
+- **Freshness** - When it connects, the client can say it supports "action freshness". The app skips a command when its input context is stale, or when it has no current picture of the display. If the pointer moved to another display, the model is told to wait for a fresh picture.
+- **Waiting by time** - There's a command to sleep for some milliseconds, and another to wait until a point on that clock. So "click, then give the menu a moment" does not need one more round trip.
+- **Giving up** - If the model falls too far behind the video, the app does not try to catch up, it asks you to reconnect.
+
+None of this makes it perfect. A button can still move in the last few milliseconds before the click, and the same happens to us when a page shifts just as we tap on it. But the window for it is a lot smaller than in the screenshot loop.
+
+## You and the model share one mouse
+
+The other thing which can change the screen is you. Skydive always puts your input before its own, so if you move the mouse, it stops. It sounds simple, but stopping in the middle of a reply needs some care.
+
+Let's say the model is dragging a file, the mouse button is held down, and you grab the mouse. The app can't just stop sending commands, as the button would stay pressed, and now you're dragging the file around. So it skips the rest of the reply, and releases every key and mouse button it was holding. Pick a moment below to see it.
+
+<TakeTheMouse />
+
+Then the model has to find out about it. The app sends a message that the input was rejected because of the user, and the feedback goes out together with the next picture. The text that comes with it is quite good, I think every agent harness needs something like this:
+
+> Earlier commands may already have taken effect. Use this picture to decide what to do next. Do not repeat those actions blindly.
+
+Without it, an agent can easily retry the whole step after an interrupt, and you end up with two sent emails.
+
+After you let go, it waits for a short quiet period before it clicks again, and there are separate ones for the pointer, the keyboard and the clicks. And pressing Esc twice stops it fully, which is good to remember, since OpenAI's help page says that moving the mouse can pause it, but some actions may still continue.
+
+There's also a setting for whose pointer it uses. It can take over the system cursor, or it can show its own and leave yours parked.
+
+## It answers by drawing
+
+Skydive listens to your voice, but it does not talk back. The replies are drawn on top of your screen, as text, circles and lines, and these are the same kind of commands as a click, on the same channel. Freefall's live voice tests got these drawn replies with no audio packets coming back at all.
+
+It's a nice choice, since the answer to "where is this setting" is a circle around it. The app hides its own windows from the captured video by default, so the model doesn't get confused by its own panels.
+
+## Where do the safety checks go
+
+In a normal agent, you have time to check an action before it runs, the model has finished its turn and the harness is waiting. Here the next click is already on its way, so a slow check would kill the whole point of it.
+
+OpenAI's [system card](https://deploymentsafety.openai.com/gpt-6-1-terra/skydive) describes two steps. The first one is a probe, a fast classifier which looks at [the model's internal activations](https://techcrunch.com/2026/12/14/openais-skydive-offers-high-speed-voice-controlled-computer-use/) and not at the finished text. Whatever it flags goes to the second one, a reasoning model that looks at it properly, and it can step in before the action proceeds.
+
+<ActionGate />
+
+This is the same idea as a cache or a bloom filter in front of a database, the cheap check looks at everything, and the expensive one only sees what the first one was not sure about. Both run in the path of the action, for all users, and not as a review after it.
+
+On top of that, the model pauses for a few seconds before things like sending a message or permanently deleting a file, so you get a moment to stop it. There's also a `computer.confirm` command in the protocol, which asks for your approval.
+
+It does not catch everything though. The system card reports a small regression for unauthorized external communication, so sending something out that you did not ask for, when the model runs in Skydive. Of the 24 red team findings they tested again after updating the safeguards, 6 could still be reproduced. I would keep it away from anything where one wrong message is expensive.
+
+## What the speed numbers mean
+
+OpenAI gives two kinds of numbers, and they are easy to mix up.
+
+<NumberBand value="17×" note="26× on Fastest">
+  faster from new information on the screen to a click, against the same model in the existing computer use. It's the response time, not the time for a task.
+</NumberBand>
+
+For whole tasks, on the OSWorld 2.1 benchmark, it's around 2 minutes per task, where the same model took 11 minutes before, with similar accuracy. That's a little over 5x.
+
+<TaskTime />
+
+The gap between the two is expected. The app and the website take the same time to load as before, and only the part where the model looks and decides got faster, so that waiting is now a bigger share of the task. A task with lots of small clicks in a fast app gains the most, and one that waits on a slow dashboard gains the least.
+
+## Build a small one yourself
+
+There are already a few open projects around this, and they solve different parts of it. Two of them are even called freefall, so be careful which one you clone:
+
+- **[freefall by colonelpanic8](https://github.com/colonelpanic8/freefall)** - the one I used for the protocol. It's an open client for Linux, Windows and Android, but the model behind it is still OpenAI's, so you need an account with Skydive.
+- **[freefall by walidboulanouar](https://github.com/walidboulanouar/freefall)** and **[Opensky](https://github.com/saadkamal/opensky)** - desktop agents where you bring your own model, hosted or local. This is where I would start if you just want to use one.
+- **[OpenSkydive-9B](https://openskydive.ai/)** - an open 9B model that watches live frames and moves the mouse, with a slower model next to it for the planning. It's an early preview and needs an NVIDIA GPU, but it's the closest to the real idea.
+
+But the loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is a headless Chrome with a local invoice form (so it can't break anything), the model is DeepSeek V4.1 Flash on Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
+
+The model gets one picture and only three commands:
+
+```text
+click X,Y      click at picture pixels
+text WORDS     type into the focused field
+done           the task is complete
+```
+
+The only trick is in how you read the reply. You don't wait for the end of it, you cut it at every new line, and put that command in a queue:
+
+```js
+if (update?.type === 'text_delta') {
+  text += update.delta
+  const lines = text.split('\n')
+  text = lines.pop() // the last line is not complete yet
+  lines.forEach(onLine)
+}
+```
+
+For the form, I asked it to fill in three fields, set the priority and save. This is what came back, with the time since the picture was sent:
+
+```text
+  20 ms  picture sent
+1237 ms  click 307,130
+1256 ms  text Northwind Ltd
+1278 ms  click 307,220
+1302 ms  text 1240
+1329 ms  click 307,310
+1351 ms  text Net 30
+1391 ms  click 849,130
+1425 ms  click 750,282
+```
+
+The model needs about a second before the first command, and then a new one arrives every 20 to 40 ms. So the waiting is almost fully before the first line, and the way to be fast is to wait as few times as possible. I ran the same form with the old loop as well, one command for each picture, and ten runs of each.
+
+<OpenLoopTrace />
+
+In the median run, the old loop took 11.3 seconds to save the invoice, and the streamed script took 1.4, with the same model and the same form. The script also cost around 20 times less, because the old loop sends the whole conversation again with every picture. If I keep the script but wait for the full reply before running it, it's 1.7 seconds, so most of the gain here is from asking less, and the streaming gives the rest. With longer replies the streaming would matter more.
+
+One of the ten streamed runs missed the Note field, the click was a few pixels above it, and the script saved the invoice without the note. The old loop had no such miss, as it looks again after every step. This is exactly what the live video is for, you get the speed of the script and you still see the miss.
+
+### Now move the page
+
+Then I tried the stale click from before. The page starts with a banner on top, and it closes 600 ms after the picture is taken, while the model is still thinking. Everything moves up by one button, so the place of "Save invoice" is now "Delete invoice". I made it this way on purpose, it's the worst case.
+
+<MovedScreen />
+
+<NumberBand value="10 of 10" note="0 with the check">
+  runs deleted the invoice when the page moved and the script did not look. The model was right each time, just about an older picture.
+</NumberBand>
+
+The fix is a cheap version of the freshness check. Before each click, take a new screenshot, and compare the few pixels around the target with the picture the model saw. If they're different, skip the rest, stop the reply, and send a new picture with a message like the one from Skydive, what already ran and not to repeat it blindly. It took 3.1 seconds with the second look, and no invoice was deleted.
+
+### What's still missing
+
+This is still a script with pictures, not a live session. With a normal chat API each picture is a new request, the model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.
+
+It's starting to come to open models. [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime) takes in a video stream and writes text at the same time, but it's not trained to control a computer, and [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/) can process frames as they arrive, but it only answers when you send a question. OpenSkydive-9B does the controlling part. So the pieces are there, and the rest of it, the clock, the command lines, the stale check and the release of held keys, is normal code you can write today.
+
+## When would you use it
+
+Skydive is for things that only have a screen, like a desktop app with no API, some internal admin panel, or a settings page that you can't find. If there's an API or a CLI for it, then a script or [Code Mode](/blog/code-mode-explained/) is still the better choice, it does not need your screen, and you can run it again tomorrow and get the same result.
+
+It also needs your screen while it works, and the listening time counts toward your usage as well. For the privacy part, OpenAI says it does not store the video or the audio, but it can keep a transcript, a text summary of the screen and a record of the actions when a safety check flags something.
+
+What I like most here is that the model is not a new one, OpenAI changed the loop around it. And most of these ideas are not tied to a desktop: run each command as soon as it's complete, give every picture and every result a time, skip the rest after an interrupt, and tell the model what may already have happened. Any agent harness can use these.
+
+## Sources
+
+- [Meet Skydive (OpenAI, December 2026)](https://openai.com/index/meet-skydive/)
+- [Skydive in the GPT-6.1 Terra system card](https://deploymentsafety.openai.com/gpt-6-1-terra/skydive)
+- [Skydive in the OpenAI Help Center](https://help.openai.com/articles/20001745)
+- [Skydive documentation](https://learn.chatgpt.com/codex/features/skydive)
+- [freefall, an open source client](https://github.com/colonelpanic8/freefall), and its [protocol notes](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md)
+- [The open loop in this post, `examples/skydive-loop`](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop)
+- [OpenSkydive](https://openskydive.ai/ecosystem/), [Opensky](https://github.com/saadkamal/opensky) and [freefall for any model](https://github.com/walidboulanouar/freefall)
+- [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime)
+- [Streaming video input in vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/)
+- [DeepSeek V4.1 Flash on Fireworks](https://fireworks.ai/models/deepseek-ai/deepseek-v4p1-flash)
+- [OpenAI's Skydive offers high-speed, voice-controlled computer use (TechCrunch)](https://techcrunch.com/2026/12/14/openais-skydive-offers-high-speed-voice-controlled-computer-use/)
+- [OpenAI's Skydive redefines computer use again (MacStories)](https://www.macstories.net/stories/openais-skydive-redefines-computer-use-again/)
+- The Skydive app in the public ChatGPT for Mac update, build 26.1217
