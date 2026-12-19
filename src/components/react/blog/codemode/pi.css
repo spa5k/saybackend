@@ -1,0 +1,71 @@
+@import '../widget.css';
+
+/* Controls under the pi figures: small pills, one row per choice. */
+.pi-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 0 8px;
+  padding: 0;
+}
+
+.pi-controls::before {
+  content: none;
+}
+
+.pi-controls + .pi-controls {
+  margin-top: 0;
+}
+
+.pi-controls-label {
+  margin-right: 4px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+@media (pointer: coarse) {
+  .pi-controls button {
+    min-height: 40px;
+  }
+}
+
+.pi-fig rect,
+.pi-fig text,
+.pi-fig path,
+.pi-fig g {
+  transition: opacity 250ms ease;
+}
+
+/* A path that carries a message now. */
+.pi-live {
+  stroke-dasharray: 6 5;
+  animation: pi-dash 600ms linear infinite;
+}
+
+/* A ring round the part that runs now. */
+.pi-ring {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.6;
+}
+
+@keyframes pi-dash {
+  to {
+    stroke-dashoffset: -11;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-live {
+    animation: none;
+  }
+
+  .pi-fig rect,
+  .pi-fig text,
+  .pi-fig path,
+  .pi-fig g {
+    transition: none;
+  }
+}

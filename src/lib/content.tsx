@@ -107,7 +107,7 @@ const readingTimes: Record<string, number> = {
   '2026-dec-golang-dockerfile-best-practices': 8,
   '2026-dec-uuidv7-postgres-functions-size': 7,
   '2026-nov-code-mode-explained': 9,
-  '2026-nov-code-mode-pi': 10,
+  '2026-nov-code-mode-pi': 8,
   '2026-nov-code-mode-claude-code': 9,
   '2026-dec-code-mode-opencode': 8,
   '2026-dec-code-mode-compared': 8,
