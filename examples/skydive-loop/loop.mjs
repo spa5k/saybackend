@@ -9,6 +9,9 @@
 //   node loop.mjs stream --order  a longer task, with a full picture each turn
 //   node loop.mjs diff --order    the same, and the model sees only the changes
 //   node loop.mjs diff --mac "TextEdit" --task "..."   a real app on this Mac
+//   node loop.mjs diff --mac "Calendar,Mail:Lunch:read" --voice speech.aiff
+//       two apps. The model can only read the Mail window with "Lunch" in its
+//       title. The task comes from a voice (also without --mac).
 //
 // Add --save to keep the pictures that the model gets, in a new temp folder.
 // Add --record with a file (Mac) or a folder (Chrome) to keep what happened.
@@ -21,7 +24,7 @@ import sharp from 'sharp'
 
 import { openChrome } from './chrome.mjs'
 import { compare, contains, follow, size, withContext } from './diff.mjs'
-import { openMac } from './mac.mjs'
+import { listen, openMac } from './mac.mjs'
 
 const mode = process.argv[2] ?? 'stream'
 const moves = process.argv.includes('--moves')
@@ -34,25 +37,29 @@ const value = (name) =>
     ? process.argv[process.argv.indexOf(name) + 1]
     : undefined
 const mac = value('--mac')
+const voice = value('--voice')
 const PROVIDER = process.env.PI_PROVIDER ?? 'fireworks'
 const MODEL =
   process.env.PI_MODEL ?? 'accounts/fireworks/models/deepseek-v4p1-flash'
-const TURNS = 20
+const TURNS = voice ? 40 : 20
 
-const GOAL = mac
-  ? `Task: ${value('--task')}`
-  : order
-    ? 'Task: Create and send a new invoice. Customer: Northwind Ltd. Item: Design. Hours: 12. Rate: 95. If it asks for a PO number, it is 4471.'
-    : 'Task: Create an invoice. Customer: Northwind Ltd. Amount: 1240. Note: Net 30. Set priority to Urgent, then save the invoice.'
-const longer = order || mac
+const GOAL = voice
+  ? 'The user talks to you while you work. Do only what the user said so far. Never make up a value that the user did not say and the screen does not show. When you did all of it, send done, and you get the next words of the user.'
+  : mac
+    ? `Task: ${value('--task')}`
+    : order
+      ? 'Task: Create and send a new invoice. Customer: Northwind Ltd. Item: Design. Hours: 12. Rate: 95. If it asks for a PO number, it is 4471.'
+      : 'Task: Create an invoice. Customer: Northwind Ltd. Amount: 1240. Note: Net 30. Set priority to Urgent, then save the invoice.'
+const longer = order || mac || voice
 const SYSTEM = (
   WIDTH,
   HEIGHT,
-) => `You control a ${WIDTH}x${HEIGHT} screen that you see in a picture. Reply with commands only, one per line, nothing else.
+) => `${split ? 'You control the windows of some apps that you see in pictures.' : `You control a ${WIDTH}x${HEIGHT} screen that you see in a picture.`} Reply with commands only, one per line, nothing else.
 click X,Y      click at picture pixels
 ${
   mac
-    ? `drag X,Y X,Y   press, move and release
+    ? `double X,Y     double click, such as on an empty place in a calendar
+drag X,Y X,Y   press, move and release
 scroll X,Y N   scroll N lines, below zero is down
 text WORDS     type at the text cursor
 key COMBO      such as key return, key tab or key cmd+a
@@ -67,12 +74,16 @@ ${
       ? 'Send every command you can already decide, in order. Fill in all the empty fields that you see in one reply. Never guess the place of something that is not on the screen yet. After your reply you get a new picture. Send done alone, when you see that the task worked.'
       : 'Send every command you can already decide from this picture, in order. Send done as the last line when nothing is left.'
 }${
-  mode === 'diff'
+  mode === 'diff' && split
     ? `
+You get a picture of each window, enlarged: ${parts.map(({ app, readOnly }, index) => `#${index + 1} is ${app}${readOnly ? ' (only for reading)' : ''}`).join(', ')}. After that you get only the windows that changed. The others are still as you saw them before.
+Every place needs the number of its window, such as click #1 X,Y. X and Y are pixels of the picture of that window. Text goes to the window that you clicked last.`
+    : mode === 'diff'
+      ? `
 After the first picture you get only the parts of the screen that changed, enlarged. Each part has a number, such as #3. Everything outside the parts is still as you saw it before.
 click #3 X,Y   click inside part 3, at pixels of the picture of that part
 A part keeps its number and its place, so you can click in an older part too. One reply can use many parts.`
-    : ''
+      : ''
 }`
 
 /* ---------------- the screen ---------------- */
@@ -127,6 +138,7 @@ async function runCommand(line, at) {
   const [name] = line.split(' ')
   const rest = line.slice(name.length).trim()
   if (name === 'click') return screen.click(at)
+  if (name === 'double') return screen.double(at)
   if (name === 'text') return screen.text(rest)
   if (name === 'key') return screen.key(rest)
   if (name === 'wait') {
@@ -156,8 +168,52 @@ const scaleOf = (box) =>
 // The part that a place without a number belongs to, if any.
 let newest = SCREEN
 
+// The model also points badly in one wide picture of many windows, so each
+// window is a part of its own.
+const split = mode === 'diff' && screen.windows?.length > 1
+if (split) {
+  for (const box of screen.windows) {
+    const width = box.right - box.left
+    const height = box.bottom - box.top
+    parts.push({ ...box, scale: Math.min(2, 1280 / width, 1100 / height) })
+  }
+}
+
+/** All the windows, or only the ones that changed since the last look. */
+async function viewWindows(before, after) {
+  const changes = before ? compare(before, after).parts : []
+  const changed = parts.filter((part) =>
+    changes.some(
+      (box) =>
+        box.left < part.right &&
+        box.right > part.left &&
+        box.top < part.bottom &&
+        box.bottom > part.top,
+    ),
+  )
+  const shown = changed.length ? changed : parts
+  newest = shown.length === 1 ? shown[0] : undefined
+  const names = shown.map((part) => {
+    const width = Math.round((part.right - part.left) * part.scale)
+    const height = Math.round((part.bottom - part.top) * part.scale)
+    return `#${parts.indexOf(part) + 1} ${part.app}, ${width}x${height} pixels`
+  })
+  const what = changed.length
+    ? 'Only this changed'
+    : before
+      ? 'Nothing on the screen changed. These are all the windows'
+      : 'These are all the windows'
+  return {
+    text: `${what}: ${names.join('; ')}.`,
+    images: await Promise.all(
+      shown.map((part) => jpeg(after, part, part.scale)),
+    ),
+  }
+}
+
 /** The whole screen, or only what changed since the last look. */
 async function view(before, after) {
+  if (split) return viewWindows(before, after)
   newest = SCREEN
   const whole = { text: 'This is the whole screen.', images: [] }
   if (!before) return { ...whole, images: [await jpeg(after, SCREEN, ZOOM)] }
@@ -226,7 +282,7 @@ async function view(before, after) {
 // "10,20" is a place in the newest picture, and "#3 10,20" is one in part 3.
 const PLACE = /(?:#\d+ )?\d+, ?\d+/g
 const COMMAND = mac
-  ? /^(click P|drag P P|scroll P -?\d+|text .+|key [\w+]+|wait \d+)$/
+  ? /^(click P|double P|drag P P|scroll P -?\d+|text .+|key [\w+]+|wait \d+)$/
   : /^(click P|text .+)$/
 const isCommand = (line) =>
   new RegExp(COMMAND.source.replaceAll('P', PLACE.source)).test(line)
@@ -234,6 +290,7 @@ const isCommand = (line) =>
 function place(text) {
   const [, part, x, y] = text.match(/(?:#(\d+) )?(\d+), ?(\d+)/)
   const box = (part && parts[part - 1]) || newest
+  if (!box) return undefined
   return {
     x: Math.round(box.left + x / box.scale),
     y: Math.round(box.top + y / box.scale),
@@ -313,13 +370,42 @@ const start = performance.now()
 const log = (text) =>
   console.log(`${Math.round(performance.now() - start)} ms`.padStart(9), text)
 
-let message = GOAL
-let done = false
-let seen
-let turn = 0
 // The parts and the commands with their times, for --save.
 const events = []
+// What you said and the model did not get yet.
+const said = []
+let listening = false
+let onSpeech = () => {}
+if (voice) {
+  listening = true
+  listen(voice, {
+    onText(text) {
+      log(`you said: ${text}`)
+      events.push({ at: performance.now() - start, said: text })
+      said.push(text)
+      onSpeech()
+    },
+    onEnd() {
+      listening = false
+      onSpeech()
+    },
+  })
+}
+
+let message = GOAL
+let done = false
+let idle = true
+let seen
+let turn = 0
 for (; turn < TURNS && !done; turn += 1) {
+  // With nothing left to do, wait for the next thing that you say.
+  if (voice && idle) {
+    while (!said.length && listening) {
+      await new Promise((resolve) => (onSpeech = resolve))
+    }
+    if (!said.length) break
+    idle = false
+  }
   // Wait until you leave the mouse alone.
   await screen.ready?.()
   const now = turn === 0 ? await look() : await settled()
@@ -353,15 +439,18 @@ for (; turn < TURNS && !done; turn += 1) {
     stop('the next command')
   }
   let queue = Promise.resolve()
-  await ask(`${message}\n${text}`, images, (raw) => {
+  const speech = said.splice(0).map((words) => `The user says: "${words}"`)
+  await ask([message, ...speech, text].join('\n'), images, (raw) => {
     const line = raw.trim()
     if (!line) return
     // One command after the other, while the next ones still arrive.
     queue = queue.then(async () => {
-      if (skipped || done) return
+      if (skipped || done || (voice && idle)) return
       if (line === 'done') {
         // In the longer task, done only counts after a look at the result.
-        done = !longer || ran.length === 0
+        const finished = !longer || ran.length === 0
+        if (voice) idle = finished
+        else done = finished
         return
       }
       if (!isCommand(line)) {
@@ -369,7 +458,13 @@ for (; turn < TURNS && !done; turn += 1) {
         return
       }
       let target
-      if (/^(click|scroll)/.test(line)) {
+      if (/^(click|double|drag|scroll)/.test(line) && !place(line)) {
+        why = 'A place needs the number of its window, such as #1'
+        stop(line)
+        log(`${line} has no window`)
+        return
+      }
+      if (/^(click|double|scroll)/.test(line)) {
         const wanted = place(line)
         target = wanted
         if (mode === 'guard' || mode === 'diff') {

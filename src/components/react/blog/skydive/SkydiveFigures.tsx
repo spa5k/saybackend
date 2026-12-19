@@ -1163,12 +1163,14 @@ export function Recording({
   width = 1600,
   height = 760,
   label,
+  sound = false,
   children,
 }: {
   name: string
   title: string
   width?: number
   height?: number
+  sound?: boolean
   label: string
   children: ReactNode
 }) {
@@ -1177,7 +1179,7 @@ export function Recording({
       <video
         className="sd-video"
         controls
-        muted
+        muted={!sound}
         playsInline
         preload="none"
         poster={`/videos/${name}.jpg`}

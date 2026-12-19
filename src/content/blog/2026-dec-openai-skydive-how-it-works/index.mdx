@@ -370,6 +370,27 @@ All ten runs of this version sent the right invoice, and in three of them the mo
 
 But it's not good at everything. I also asked it for a simple sum in the macOS Calculator, and it failed each time. The window is tiny, the keys are close together, and one wrong key is enough. It pressed the right kind of keys in the wrong places, and then tried to repair the sum and made it worse. The loop can tell the model what changed, but it can't give it a better aim than it has.
 
+### Three windows and a voice
+
+The real Skydive listens while it works, and it goes from one app to the next. So I gave the loop Mail, Calendar and TextEdit, the real ones, and a voice that says what to do next. The voice is the one built into macOS, and speech recognition on the same Mac turns it into text. The loop sends each sentence to the model when it's finished, together with a new look at the windows.
+
+<Recording
+  name="2026-skydive-voice"
+  title="Mail, Calendar and TextEdit, with a voice (sound on)"
+  sound
+  label="A recording of Mail, Calendar and TextEdit next to each other. A voice asks to click the plus button in the calendar, then to type the name, the day and the time from an email, then to write three points in the agenda. The event appears on 14 March from 3 to 4 PM, and the three points appear in the note. A panel shows the windows that the model gets, what it hears and the commands that it sends."
+>
+  The voice never says when the meeting is, the model has to read that in the email.
+</Recording>
+
+The first version sent all three windows as one wide picture, and that was a bad idea. In four runs it never hit the plus button, it always aimed a bit too far to the left. It read everything correctly, it just couldn't point in a picture that wide. So now each window is its own picture with its own number, and the model writes `click #1 289,38` to say which window it means. With that it found the button every time.
+
+It also makes the diff simpler. After the first look, the model only gets the windows that changed, so while it's busy in the calendar, it mostly doesn't get the email again.
+
+With the steps spoken one by one, four out of five runs were right, and in one the event lost its name. When I only said "put the design review in the calendar", it was a lot less reliable. It tried to drag over the hours in the timeline, and often ended up at the wrong time.
+
+The email, the calendar and the names are made up, but the apps also hold my real data, so I didn't want the model to see or touch anything else in them. From Mail it only gets the one window with the test email, and it can read it but not click in it. I added that second part after the model pressed `cmd+n` while Mail was in front, and a new message opened. The loop stopped right there, as it does whenever one of these apps opens another window.
+
 ### What's still missing
 
 Even on the Mac, this is still a script with pictures, not a live session. With a normal chat API each picture is a new request, the model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.

@@ -42,11 +42,32 @@ Rate: 95. If it asks for a PO number, it is 4471."
 
 - It moves your real mouse. Move the mouse yourself to pause it, and press Esc
   twice to stop it.
-- The model sees the windows of this one app, and nothing else. Those pictures
+- The model sees the windows of the apps that you name, and nothing else. Those pictures
   go to the provider, so do not use an app with private data.
-- It clicks only where this app is in front, and types only into this app.
+- It clicks only where these apps are in front, and types only into them.
 - It does not ask before it sends or deletes something. Use it with test data.
 - `--record run.mp4` keeps a recording.
+
+## Several apps and a voice
+
+```bash
+say -o speech.aiff "Click the plus button in the calendar. [[slnc 3500]] \
+Type the name, the day and the time from the email, and press return."
+
+node examples/skydive-loop/loop.mjs diff \
+  --mac "Calendar,Mail:Design review:read" --voice speech.aiff
+```
+
+- Write the apps with a comma between them. Each window is a picture of its
+  own, and after the first look the model gets only the windows that changed.
+- `Mail:Design review` is the window of Mail with this text in its title. The
+  loop stops when that app opens another window.
+- With `:read` at the end, the model can read the window but can't click or
+  type in it.
+- The model sees everything in these windows. Use a test calendar and a test
+  email, and hide the rest.
+- The speech becomes text on your Mac, with macOS 26 or later. The file is read
+  at the speed of speech, and it makes no sound.
 
 Set `PI_PROVIDER` and `PI_MODEL` for another model, and `CHROME` for another
 browser path. Each run sends pictures of the test page to that provider.

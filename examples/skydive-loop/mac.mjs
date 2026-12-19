@@ -1,5 +1,5 @@
-// The screen is one app on this Mac. The Swift helper in mac/screen.swift
-// captures the windows of that app, and moves the real mouse.
+// The screen is one or more apps on this Mac. The Swift helper in
+// mac/screen.swift captures their windows, and moves the real mouse.
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -59,8 +59,9 @@ export async function openMac({ app, record, onUser, onStop }) {
   /** The reason that a command did not run, or undefined. */
   const act = async (op, options) => (await call(op, options)).error
 
-  const { width, height } = await open
+  const { width, height, windows } = await open
   return {
+    windows,
     width,
     height,
     recordingSince: () => recordingSince,
@@ -74,6 +75,7 @@ export async function openMac({ app, record, onUser, onStop }) {
       }
     },
     click: (at) => act('click', at),
+    double: (at) => act('click', { ...at, times: 2 }),
     drag: (from, to) => act('drag', { ...from, toX: to.x, toY: to.y }),
     scroll: (at, by) => act('scroll', { ...at, by }),
     text: (text) => act('text', { text }),
@@ -85,4 +87,23 @@ export async function openMac({ app, record, onUser, onStop }) {
       await ended
     },
   }
+}
+
+/** Turn a sound file into text, at the speed of speech. */
+export function listen(file, { onText, onEnd }) {
+  const helper = spawn(build('listen'), [file], {
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  process.on('exit', () => helper.kill())
+  let partial = ''
+  helper.stdout.setEncoding('utf8').on('data', (chunk) => {
+    partial += chunk
+    const lines = partial.split('\n')
+    partial = lines.pop()
+    for (const line of lines) {
+      const { text } = JSON.parse(line)
+      if (text) onText(text)
+    }
+  })
+  helper.on('close', onEnd)
 }

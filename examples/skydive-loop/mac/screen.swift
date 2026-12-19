@@ -1,10 +1,17 @@
-// The hands and eyes of the loop on a Mac. It sees and controls one app only.
+// The hands and eyes of the loop on a Mac. It sees and controls only the apps
+// that you name.
 //
-//   screen "App name" frame.rgb [recording.mp4]
+//   screen "Calendar,Mail:Lunch" frame.rgb [recording.mp4]
+//
+// "Mail:Lunch" is only the Mail window with "Lunch" in its title. The other
+// windows of Mail are never captured, and the helper stops if Mail opens one.
+// With "Mail:Lunch:read" the loop can read that window, but it can't click or
+// type in it.
 //
 // It reads one JSON command for each line on stdin and answers on stdout:
 //   {"id":1,"op":"look"}                 writes the newest frame to frame.rgb
-//   {"id":2,"op":"click","x":10,"y":20}  places are pixels in the frame
+//   {"id":2,"op":"click","x":10,"y":20}  places are pixels in the frame, and
+//                                        "times":2 is a double click
 //   {"id":3,"op":"drag","x":1,"y":2,"toX":3,"toY":4}
 //   {"id":4,"op":"scroll","x":1,"y":2,"by":-3}
 //   {"id":5,"op":"text","text":"hello"}
@@ -141,19 +148,33 @@ final class Eyes: NSObject, SCStreamOutput, SCRecordingOutputDelegate, @unchecke
 
 // MARK: - The hands
 
-struct Hands {
-  let pid: pid_t
-  let window: CGRect
+final class Hands {
+  let area: CGRect
+  let pids: Set<pid_t>
+  /// Windows of these apps that the loop must not see or touch.
+  let hidden: Set<CGWindowID>
+  /// Apps that the loop can only read.
+  let readOnly: Set<pid_t>
+  /// The app of the last click. It gets the keys.
+  var pid: pid_t
   let source = CGEventSource(stateID: .hidSystemState)
 
-  func onScreen(_ x: Double, _ y: Double) -> CGPoint {
-    CGPoint(x: window.minX + x, y: window.minY + y)
+  init(area: CGRect, pids: [pid_t], hidden: Set<CGWindowID>, readOnly: Set<pid_t>) {
+    self.area = area
+    self.pids = Set(pids)
+    self.hidden = hidden
+    self.readOnly = readOnly
+    pid = pids.first { !readOnly.contains($0) } ?? 0
   }
 
-  /// Only touch a place when the app is really what is there.
+  func onScreen(_ x: Double, _ y: Double) -> CGPoint {
+    CGPoint(x: area.minX + x, y: area.minY + y)
+  }
+
+  /// Only touch a place when one of the apps is really what is there.
   func check(_ point: CGPoint) throws {
     if user.hasTheMouse { throw Failure("user") }
-    guard window.contains(point) else { throw Failure("outside the window") }
+    guard area.contains(point) else { throw Failure("outside the window") }
     let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
       as? [[String: Any]] ?? []
     for item in all {
@@ -161,18 +182,24 @@ struct Hands {
         let bounds = CGRect(dictionaryRepresentation: dict), bounds.contains(point),
         item[kCGWindowAlpha as String] as? Double ?? 1 > 0
       else { continue }
-      if item[kCGWindowOwnerPID as String] as? pid_t == pid { return }
+      if let owner = item[kCGWindowOwnerPID as String] as? pid_t, pids.contains(owner),
+        let id = item[kCGWindowNumber as String] as? CGWindowID, !hidden.contains(id)
+      {
+        if readOnly.contains(owner) { throw Failure("you can only read this window") }
+        pid = owner
+        return
+      }
       // Layers above the menus are the cursor and system overlays.
       if item[kCGWindowLayer as String] as? Int ?? 0 > 101 { continue }
       throw Failure("another app is in front")
     }
   }
 
-  func mouse(_ type: CGEventType, _ point: CGPoint) {
+  func mouse(_ type: CGEventType, _ point: CGPoint, count: Int64 = 1) {
     let event = CGEvent(
       mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
     event?.setIntegerValueField(.eventSourceUserData, value: ours)
-    event?.setIntegerValueField(.mouseEventClickState, value: type == .mouseMoved ? 0 : 1)
+    event?.setIntegerValueField(.mouseEventClickState, value: type == .mouseMoved ? 0 : count)
     event?.post(tap: .cghidEventTap)
   }
 
@@ -190,19 +217,21 @@ struct Hands {
     }
   }
 
-  func click(_ point: CGPoint) async throws {
+  func click(_ point: CGPoint, times: Int) async throws {
     try check(point)
     try await glide(to: point)
     try check(point)
-    mouse(.leftMouseDown, point)
-    // The button always comes up again, also when you take the mouse.
-    defer { mouse(.leftMouseUp, point) }
-    try await Task.sleep(for: .milliseconds(40))
+    for count in 1...Int64(max(1, min(2, times))) {
+      mouse(.leftMouseDown, point, count: count)
+      // The button always comes up again, also when you take the mouse.
+      defer { mouse(.leftMouseUp, point, count: count) }
+      try await Task.sleep(for: .milliseconds(40))
+    }
   }
 
   func drag(_ from: CGPoint, _ to: CGPoint) async throws {
     try check(from)
-    guard window.contains(to) else { throw Failure("outside the window") }
+    guard area.contains(to) else { throw Failure("outside the window") }
     try await glide(to: from)
     try check(from)
     mouse(.leftMouseDown, from)
@@ -225,6 +254,7 @@ struct Hands {
   /// Keys go to this app and never to the app that you use now.
   private func press(_ code: CGKeyCode, _ flags: CGEventFlags = [], _ text: String? = nil) async throws {
     if user.hasTheMouse { throw Failure("user") }
+    guard pid != 0 else { throw Failure("you can only read this window") }
     for down in [true, false] {
       let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)
       event?.flags = flags
@@ -265,7 +295,7 @@ struct Hands {
 // MARK: - Start
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 3 else { fail("usage: screen \"App name\" frame.rgb [recording.mp4]") }
+guard arguments.count >= 3 else { fail("usage: screen \"App,App:title\" frame.rgb [recording.mp4]") }
 guard CGPreflightScreenCaptureAccess() else {
   CGRequestScreenCaptureAccess()
   fail("Give this terminal the Screen Recording permission.")
@@ -273,28 +303,62 @@ guard CGPreflightScreenCaptureAccess() else {
 
 func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
 
+/// The windows of this app that people see as windows, not menus or signs.
+func normalWindows(_ pids: Set<pid_t>) -> Set<CGWindowID> {
+  let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+  return Set(all.compactMap { item in
+    guard let owner = item[kCGWindowOwnerPID as String] as? pid_t, pids.contains(owner),
+      item[kCGWindowLayer as String] as? Int == 0,
+      let dict = item[kCGWindowBounds as String] as? NSDictionary,
+      let bounds = CGRect(dictionaryRepresentation: dict), bounds.width > 250, bounds.height > 250
+    else { return nil }
+    return item[kCGWindowNumber as String] as? CGWindowID
+  })
+}
+
 @MainActor func run() async throws {
-  let running = NSWorkspace.shared.runningApplications.first { $0.localizedName == arguments[1] }
-  guard let running else { fail("\(arguments[1]) is not open.") }
-  running.activate(options: [.activateAllWindows])
-  try await Task.sleep(for: .milliseconds(400))
+  // "Mail:Lunch" is an app and a part of a window title.
+  let targets = arguments[1].split(separator: ",").map { $0.split(separator: ":", maxSplits: 2).map(String.init) }
+  let running = targets.map { target in
+    guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == target[0] })
+    else { fail("\(target[0]) is not open.") }
+    return app
+  }
+  for app in running.reversed() {
+    app.activate()
+    try await Task.sleep(for: .milliseconds(400))
+  }
 
   let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-  let pid = running.processIdentifier
-  let windows = content.windows.filter {
-    $0.owningApplication?.processID == pid && $0.windowLayer == 0
+  let chosen = zip(targets, running).map { target, app in
+    let windows = content.windows.filter {
+      $0.owningApplication?.processID == app.processIdentifier && $0.windowLayer == 0
+        && (target.count == 1 || ($0.title ?? "").contains(target[1]))
+    }
+    guard
+      let window = windows.max(by: {
+        $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
+      })
+    else { fail("\(target.joined(separator: ":")) has no window.") }
+    return window
   }
-  guard
-    let window = windows.max(by: {
-      $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height
-    }),
-    let display = content.displays.first(where: { $0.frame.intersects(window.frame) }),
-    let app = window.owningApplication
-  else { fail("\(arguments[1]) has no window.") }
+  let frame = chosen.dropFirst().reduce(chosen[0].frame) { $0.union($1.frame) }
+  guard let display = content.displays.first(where: { $0.frame.contains(frame) }) else {
+    fail("The windows must be on one display.")
+  }
+  let pids = running.map(\.processIdentifier)
+  let apps = content.applications.filter { pids.contains($0.processID) }
+  // An app with a title shows one window only. Its other windows stay private.
+  let strict = Set(zip(targets, pids).filter { $0.0.count > 1 }.map(\.1))
+  let readOnly = Set(zip(targets, pids).filter { $0.0.last == "read" && $0.0.count == 3 }.map(\.1))
+  let mine = Set(chosen.map(\.windowID))
+  let others = content.windows.filter {
+    strict.contains($0.owningApplication?.processID ?? 0) && !mine.contains($0.windowID)
+  }
+  let hidden = Set(others.map(\.windowID))
 
-  // Every window of this app, such as its menus and dialogs, and nothing else.
-  var filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
-  let frame = window.frame
+  // The menus and dialogs of these apps are in the picture, and nothing else.
+  var filter = SCContentFilter(display: display, including: apps, exceptingWindows: others)
   func setup(cursor: Bool, scale: Int) -> SCStreamConfiguration {
     let setup = SCStreamConfiguration()
     setup.sourceRect = frame.offsetBy(dx: -display.frame.minX, dy: -display.frame.minY)
@@ -316,12 +380,13 @@ func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
   // blinks, so leave it out, or every look would find a change there.
   try await Task.sleep(for: .milliseconds(600))
   let now = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-  let signs = now.windows.filter {
-    $0.owningApplication?.processID == pid && $0.frame.height < 40 && $0.frame.width < 120
-      && $0.frame.minY < frame.minY + 40
+  let signs = now.windows.filter { sign in
+    pids.contains(sign.owningApplication?.processID ?? 0) && sign.frame.height < 40
+      && sign.frame.width < 120
+      && chosen.contains { sign.frame.minY < $0.frame.minY + 40 && $0.frame.intersects(sign.frame) }
   }
-  if !signs.isEmpty, let app = now.applications.first(where: { $0.processID == pid }) {
-    filter = SCContentFilter(display: display, including: [app], exceptingWindows: signs)
+  if !signs.isEmpty {
+    filter = SCContentFilter(display: display, including: apps, exceptingWindows: others + signs)
     try await live.updateContentFilter(filter)
     try await Task.sleep(for: .milliseconds(200))
   }
@@ -337,21 +402,33 @@ func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
   }
 
   user.watch()
-  let hands = Hands(pid: pid, window: frame)
-  say(["event": "open", "width": Int(frame.width), "height": Int(frame.height)])
+  let hands = Hands(area: frame, pids: pids, hidden: hidden, readOnly: readOnly)
+  say([
+    "event": "open", "width": Int(frame.width), "height": Int(frame.height),
+    "windows": zip(targets, chosen).map { target, window in
+      [
+        "app": target[0], "readOnly": target.count == 3 && target[2] == "read", "left": Int(window.frame.minX - frame.minX),
+        "top": Int(window.frame.minY - frame.minY), "right": Int(window.frame.maxX - frame.minX),
+        "bottom": Int(window.frame.maxY - frame.minY),
+      ] as [String: Any]
+    },
+  ])
 
   for try await line in FileHandle.standardInput.bytes.lines {
     guard let order = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
     else { continue }
     var reply: [String: Any] = ["id": order["id"] ?? 0, "ok": true]
     let point = hands.onScreen(number(order["x"]), number(order["y"]))
+    if !normalWindows(strict).subtracting(hidden).isSubset(of: mine) {
+      fail("An app opened another window. The helper stops, so that nobody sees it.")
+    }
     do {
       switch order["op"] as? String {
       case "look":
         let (width, height) = try eyes.write(to: arguments[2])
         reply["width"] = width
         reply["height"] = height
-      case "click": try await hands.click(point)
+      case "click": try await hands.click(point, times: max(1, Int(number(order["times"]))))
       case "drag":
         try await hands.drag(point, hands.onScreen(number(order["toX"]), number(order["toY"])))
       case "scroll": try await hands.scroll(point, Int(number(order["by"])))
@@ -360,8 +437,6 @@ func number(_ value: Any?) -> Double { (value as? NSNumber)?.doubleValue ?? 0 }
       case "ready":
         while user.quietFor < 1.5 { try await Task.sleep(for: .milliseconds(100)) }
         user.giveBack()
-        running.activate(options: [.activateAllWindows])
-        try await Task.sleep(for: .milliseconds(200))
       default: throw Failure("unknown op")
       }
     } catch let failure as Failure {
