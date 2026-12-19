@@ -1,0 +1,86 @@
+@import '../widget.css';
+
+/* Controls under the Claude Code figures: step pills and a mode switch. */
+.cc-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.cc-controls::before {
+  content: none;
+}
+
+.cc-controls + .cc-controls {
+  margin-top: 6px;
+}
+
+@media (pointer: coarse) {
+  .cc-controls button {
+    min-height: 40px;
+  }
+}
+
+.cc-fig rect,
+.cc-fig circle,
+.cc-fig text,
+.cc-fig path {
+  transition:
+    opacity 250ms ease,
+    fill 250ms ease;
+}
+
+/* A path that carries the call now. */
+.cc-path {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: 1.4;
+}
+
+.cc-path.is-live {
+  stroke: var(--ink);
+  stroke-dasharray: 6 5;
+  animation: cc-dash 600ms linear infinite;
+}
+
+/* A ring round the part that acts now. */
+.cc-ring {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.6;
+}
+
+/* A word struck out with one pen line. */
+.cc-strike {
+  fill: none;
+  stroke: var(--ink);
+  stroke-linecap: round;
+  stroke-width: 1.5;
+}
+
+/* The inline product mark in the process frame. */
+.cc-logo {
+  overflow: visible;
+}
+
+@keyframes cc-dash {
+  to {
+    stroke-dashoffset: -11;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cc-path.is-live {
+    animation: none;
+  }
+
+  .cc-fig rect,
+  .cc-fig circle,
+  .cc-fig text,
+  .cc-fig path {
+    transition: none;
+  }
+}
