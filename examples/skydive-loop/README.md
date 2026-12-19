@@ -52,7 +52,7 @@ Rate: 95. If it asks for a PO number, it is 4471."
 
 ```bash
 say -o speech.aiff "Click the plus button in the calendar. [[slnc 3500]] \
-Type the name, the day and the time from the email, and press return."
+Type the name, the day and the time from the email, all in one line."
 
 node examples/skydive-loop/loop.mjs diff \
   --mac "Calendar,Mail:Design review:read" --voice speech.aiff
@@ -68,6 +68,9 @@ node examples/skydive-loop/loop.mjs diff \
   email, and hide the rest.
 - The speech becomes text on your Mac, with macOS 26 or later. The file is read
   at the speed of speech, and it makes no sound.
+
+Set `PI_MODEL=accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast` for
+the faster endpoint of the same model. The video with the voice uses it.
 
 Set `PI_PROVIDER` and `PI_MODEL` for another model, and `CHROME` for another
 browser path. Each run sends pictures of the test page to that provider.

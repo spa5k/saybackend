@@ -133,14 +133,24 @@ async function jpeg(frame, box, scale = 1) {
   return (await image.jpeg({ quality: 70 }).toBuffer()).toString('base64')
 }
 
+let typed = false
+
 /** Run one command. The answer is the reason that it did not run, if any. */
 async function runCommand(line, at) {
   const [name] = line.split(' ')
   const rest = line.slice(name.length).trim()
   if (name === 'click') return screen.click(at)
   if (name === 'double') return screen.double(at)
-  if (name === 'text') return screen.text(rest)
-  if (name === 'key') return screen.key(rest)
+  if (name === 'text') {
+    typed = true
+    return screen.text(rest)
+  }
+  if (name === 'key') {
+    // An app needs a moment to read the new text before return or tab.
+    if (mac && typed) await sleep(300)
+    typed = false
+    return screen.key(rest)
+  }
   if (name === 'wait') {
     await sleep(Math.min(Number(rest), 3000))
     return undefined
@@ -151,6 +161,9 @@ async function runCommand(line, at) {
 }
 
 /* ---------------- what the model sees ---------------- */
+
+// What you said and the model did not get yet.
+const said = []
 
 // The parts of the screen that the model got, by number, and how much each
 // was enlarged. A part is at least a quarter of the screen, and it fills a
@@ -182,6 +195,11 @@ if (split) {
 /** All the windows, or only the ones that changed since the last look. */
 async function viewWindows(before, after) {
   const changes = before ? compare(before, after).parts : []
+  // You said something new and the model knows this screen. Without a picture,
+  // the first command comes back about twice as fast.
+  if (before && !changes.length && said.length) {
+    return { text: 'The windows are still as you saw them.', images: [] }
+  }
   const changed = parts.filter((part) =>
     changes.some(
       (box) =>
@@ -372,8 +390,6 @@ const log = (text) =>
 
 // The parts and the commands with their times, for --save.
 const events = []
-// What you said and the model did not get yet.
-const said = []
 let listening = false
 let onSpeech = () => {}
 if (voice) {

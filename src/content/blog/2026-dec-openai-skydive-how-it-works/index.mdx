@@ -387,7 +387,13 @@ The first version sent all three windows as one wide picture, and that was a bad
 
 It also makes the diff simpler. After the first look, the model only gets the windows that changed, so while it's busy in the calendar, it mostly doesn't get the email again.
 
-With the steps spoken one by one, four out of five runs were right, and in one the event lost its name. When I only said "put the design review in the calendar", it was a lot less reliable. It tried to drag over the hours in the timeline, and often ended up at the wrong time.
+The first video I recorded felt slow, so I looked at where the time went. One part was the model. Fireworks also serves it on a faster endpoint, called ultrafast, and that took the long invoice task from about 18 seconds to 11. But it mostly writes faster, and these replies are so short that the wait for the first word is nearly all of it. With pictures that wait was 1.1 to 1.7 seconds, and without them around 0.7. So when you say something and nothing on the screen changed, the loop now sends only your words, since the model has seen these windows already.
+
+The other part was the speech recognition. It waits about two seconds before it calls a sentence final, just in case you go on. Now the loop takes the sentence after 0.8 seconds of silence.
+
+Then it was too fast for Calendar. If you type "Design review 14 March 2030 at 3 PM" as the title, it picks the date and the time out of it, but I had to give it a moment before pressing return, so there's a pause of 0.3 seconds between text and a key now. The wording matters as well. "Thursday, 14 March, 3 PM" without the year stayed a plain title, and the event landed on the current hour.
+
+With these changes and the steps spoken one by one, all five runs were right. When I only said "put the design review in the calendar", it was a lot less reliable. It tried to drag over the hours in the timeline, and often ended up at the wrong time.
 
 The email, the calendar and the names are made up, but the apps also hold my real data, so I didn't want the model to see or touch anything else in them. From Mail it only gets the one window with the test email, and it can read it but not click in it. I added that second part after the model pressed `cmd+n` while Mail was in front, and a new message opened. The loop stopped right there, as it does whenever one of these apps opens another window.
 
