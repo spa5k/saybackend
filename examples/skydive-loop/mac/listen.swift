@@ -24,36 +24,24 @@ else { fatalError("No speech model for this audio") }
 let (input, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
 let analyzer = SpeechAnalyzer(modules: [transcriber])
 
-/// What was heard since the last sentence. The recognizer corrects it while it
-/// listens, and it calls it final about two seconds after the last word. That
-/// is a long wait, so a short silence ends the sentence, and the words that
-/// were sent are left out of the final text.
-actor Sentence {
-  var words: [Substring] = []
-  var sent = 0
-
-  func heard(_ text: String, final: Bool) {
-    words = Array(text.split(separator: " ").dropFirst(sent))
-    guard final else { return }
-    send()
-    sent = 0
-  }
-
-  func send() {
-    if !words.isEmpty { say(["text": words.joined(separator: " ")]) }
-    sent += words.count
-    words = []
-  }
-}
-
-let sentence = Sentence()
 let results = Task {
-  for try await result in transcriber.results {
-    await sentence.heard(String(result.text.characters), final: result.isFinal)
+  for try await result in transcriber.results where result.isFinal {
+    let text = String(result.text.characters).trimmingCharacters(in: .whitespaces)
+    if text.contains(where: \.isLetter) { say(["text": text]) }
   }
 }
 try await analyzer.start(inputSequence: input)
 say(["start": true])
+
+// The recognizer works through the sound in blocks of one second, and it waits
+// for about two seconds of silence before it calls a sentence final. So when
+// the voice stops for 0.4 seconds, it gets that silence at once.
+let silence = AVAudioPCMBuffer(
+  pcmFormat: format, frameCapacity: AVAudioFrameCount(format.sampleRate * 2))!
+silence.frameLength = silence.frameCapacity
+for part in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) {
+  memset(part.mData, 0, Int(part.mDataByteSize))
+}
 
 // A tenth of a second of sound, each tenth of a second.
 let rate = file.processingFormat.sampleRate
@@ -81,9 +69,9 @@ while file.framePosition < file.length {
   } else {
     quiet += 1
   }
-  if spoke && quiet == 8 {
+  if spoke && quiet == 4 {
     spoke = false
-    await sentence.send()
+    feed.yield(AnalyzerInput(buffer: silence))
   }
   next += .milliseconds(100)
   try await clock.sleep(until: next)

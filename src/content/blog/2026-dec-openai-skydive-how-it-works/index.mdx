@@ -216,7 +216,7 @@ The gap between the two is expected. The app and the website take the same time 
 
 ## Build a small one yourself
 
-The loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is first a headless Chrome with a local invoice form (so it can't break anything), and later a real window on my Mac, the model is DeepSeek V4.1 Flash on Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
+The loop itself is small, so I wrote one to see how far you can get with a normal vision model. The screen is first a headless Chrome with a local invoice form (so it can't break anything), and later a real window on my Mac, the model is DeepSeek V4.1 Flash on the ultrafast endpoint of Fireworks, and [pi](https://pi.dev) makes the requests. The [full script](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop) is in this blog's repo.
 
 The model gets one picture and only three commands:
 
@@ -240,24 +240,24 @@ if (update?.type === 'text_delta') {
 For the form, I asked it to fill in three fields, set the priority and save. This is what came back, with the time since the picture was sent:
 
 ```text
-  20 ms  picture sent
-1237 ms  click 307,130
-1256 ms  text Northwind Ltd
-1278 ms  click 307,220
-1302 ms  text 1240
-1329 ms  click 307,310
-1351 ms  text Net 30
-1391 ms  click 849,130
-1425 ms  click 750,282
+  55 ms  picture sent
+1341 ms  click 300,132
+1346 ms  text Northwind Ltd
+1383 ms  click 300,220
+1385 ms  text 1240
+1387 ms  click 300,308
+1390 ms  text Net 30
+1396 ms  click 850,130
+1397 ms  click 748,282
 ```
 
-The model needs about a second before the first command, and then a new one arrives every 20 to 40 ms. So the waiting is almost fully before the first line, and the way to be fast is to wait as few times as possible. I ran the same form with the old loop as well, one command for each picture, and ten runs of each.
+The model needs about a second before the first command, and then all the others arrive within 60 ms. So the waiting is almost fully before the first line, and the way to be fast is to wait as few times as possible. I ran the same form with the old loop as well, one command for each picture, and ten runs of each.
 
 <OpenLoopTrace />
 
-In the median run, the old loop took 11.3 seconds to save the invoice, and the streamed script took 1.4, with the same model and the same form. The script also cost around 20 times less, because the old loop sends the whole conversation again with every picture. If I keep the script but wait for the full reply before running it, it's 1.7 seconds, so most of the gain here is from asking less, and the streaming gives the rest. With longer replies the streaming would matter more.
+In the median run, the old loop took 7.9 seconds to save the invoice, and the streamed script took 0.8, with the same model and the same form. The script also cost around 15 times less, because the old loop sends the whole conversation again with every picture.
 
-One of the ten streamed runs missed the Note field, the click was a few pixels above it, and the script saved the invoice without the note. The old loop had no such miss, as it looks again after every step. This is exactly what the live video is for, you get the speed of the script and you still see the miss.
+I expected the streaming to matter here as well, but if I keep the script and wait for the full reply before running it, it's also 0.8 seconds. The whole reply is written in about 30 ms, so there's nothing left to win. On a slower endpoint, or with a longer reply, running the commands as they arrive does help, but here all of the gain is from asking less.
 
 ### Now move the page
 
@@ -265,8 +265,8 @@ Then I tried the stale click from before. The page starts with a banner on top, 
 
 <MovedScreen />
 
-<NumberBand value="10 of 10" note="0 with the check">
-  runs deleted the invoice when the page moved and the script did not look. The model was right each time, just about an older picture.
+<NumberBand value="7 of 10" note="0 with the check">
+  runs deleted the invoice when the page moved and the script did not look. The other three clicked on the wrong things and saved nothing.
 </NumberBand>
 
 The fix is a cheap version of the freshness check. Before each click, take a new screenshot, and compare the pixels around the target with the picture the model saw. If they're different, skip the rest, stop the reply, and send a new picture with a message like the one from Skydive, what already ran and not to repeat it blindly.
@@ -301,9 +301,9 @@ Now the click can move with its button. The loop goes to the new place, checks t
   The long wait for the model is cut, and the pointer is drawn in afterwards, since a headless browser has none.
 </Recording>
 
-In 20 runs each, both ways saved the right invoice every time. Looking again took 4.3 seconds in the median run, and following the button took 3.0, because there's no second request.
+I ran both ways 20 times. Looking again took 3.2 seconds in the median run, and following the button took 1.9, because there's no second request.
 
-There's one thing it can't fix. While I was still working on this, the model once aimed at "Delete invoice" in the old picture by itself, and the loop followed that button perfectly and deleted the invoice. The check only knows that the target is the same one, not that it's the right one. So for anything you can't undo, you still need a confirmation.
+But the second look also gives the model a second try at aiming. With it, all 20 invoices were right, and with following it was 18. In one run the click missed the customer field. In the other one the model aimed too low and pointed at "Delete invoice" in the old picture by itself, and the loop followed that button perfectly and deleted the invoice. The check only knows that the target is the same one, not that it's the right one. So for anything you can't undo, you still need a confirmation.
 
 ### Only show what changed
 
@@ -329,13 +329,13 @@ My first version cut out exactly the pixels that changed, and it was bad. The mo
 - **Nothing changed is also news** - If a click had no effect, the model gets the whole screen again, as it's probably lost.
 - **A blinking cursor is not a change** - Otherwise every text field is news, twice a second.
 
-I measured the first one with a menu and a button in two recorded screens. On the whole screen, the same model was up to 21 pixels too high or too low. In the enlarged part, 19 of the 20 answers were within 4 pixels. A row in a menu is 24 pixels high, so that's the difference between the right customer and the one below it.
+I measured the first one with five things in the form. On the whole screen most answers were within 4 pixels, but one was 27 pixels too high. In the enlarged part, all 20 answers were within 9. A row in a menu is 24 pixels high, so that's the difference between the right customer and the one above it.
 
-<NumberBand value="15 of 15" note="13 with full pictures">
-  runs sent the right invoice when the model got only the changed parts. Both had the same check before each click.
+<NumberBand value="15 of 15" note="the same with full pictures">
+  runs sent the right invoice when the model got only the changed parts, in about 12 seconds.
 </NumberBand>
 
-I expected it to be faster too, but it wasn't. The model took a few more turns with the parts, so a run was 25 seconds against 20, and used more tokens. What you get for it is better aim, and a model that notices. In the full picture runs that failed, it usually clicked an empty spot a little too low, and then clicked the same spot again, as nobody told it that nothing had changed.
+I expected a bigger difference. The parts don't save tokens, as each one is enlarged to the size of a full picture, and the number of turns is the same, so both ways take about as long. When I first ran this on the normal endpoint, two of the 15 runs with full pictures failed. The model clicked an empty spot a little too low, and then clicked the same spot again, as nobody told it that nothing had changed. That's still the part I'd keep for any agent, the loop already knows what changed, so it can just say it.
 
 ### Now on a real Mac
 
@@ -372,34 +372,37 @@ But it's not good at everything. I also asked it for a simple sum in the macOS C
 
 ### Three windows and a voice
 
-The real Skydive listens while it works, and it goes from one app to the next. So I gave the loop Mail, Calendar and TextEdit, the real ones, and a voice that says what to do next. The voice is the one built into macOS, and speech recognition on the same Mac turns it into text. The loop sends each sentence to the model when it's finished, together with a new look at the windows.
+In OpenAI's [video](https://www.youtube.com/watch?v=PTuBIC_1tmc), somebody walks around and just talks, move this meeting, show me the full map, keep scrolling, and it happens while they're still speaking. I wanted to see how close the small loop gets to that, so I took the parts which only need the screen, with a calendar, the page of a trail and a note to a friend, and gave it a voice.
 
-<Recording
-  name="2026-skydive-voice"
-  title="Mail, Calendar and TextEdit, with a voice (sound on)"
-  sound
-  label="A recording of Mail, Calendar and TextEdit next to each other. A voice asks to click the plus button in the calendar, then to type the name, the day and the time from an email, then to write three points in the agenda. The event appears on 14 March from 3 to 4 PM, and the three points appear in the note. A panel shows the windows that the model gets, what it hears and the commands that it sends."
->
-  The voice never says when the meeting is, the model has to read that in the email.
-</Recording>
+The first version took two to five seconds for every sentence, which doesn't sound like a lot, but when you talk to something it feels broken. A faster model didn't fix it, as these replies are only one or two lines. The time was in three other places.
 
-The first version sent all three windows as one wide picture, and that was a bad idea. In four runs it never hit the plus button, it always aimed a bit too far to the left. It read everything correctly, it just couldn't point in a picture that wide. So now each window is its own picture with its own number, and the model writes `click #1 289,38` to say which window it means. With that it found the button every time.
+**The recognizer waits.** Speech recognition on the Mac works through the sound in blocks of one second, and it wants about two seconds of silence before it calls a sentence final. So when the voice stops for 0.4 seconds, the loop feeds it two seconds of silence at once. It thinks that the time has passed, and the finished text is there about 0.35 seconds after the last word.
 
-It also makes the diff simpler. After the first look, the model only gets the windows that changed, so while it's busy in the calendar, it mostly doesn't get the email again.
+**Old pictures make every answer slower.** With three pictures of windows in the conversation, the first word took about 1.1 seconds, even for a question with no new picture in it. With only text it was 0.56.
 
-The first video I recorded felt slow, so I looked at where the time went. One part was the model. Fireworks also serves it on a faster endpoint, called ultrafast, and that took the long invoice task from about 18 seconds to 11. But it mostly writes faster, and these replies are so short that the wait for the first word is nearly all of it. With pictures that wait was 1.1 to 1.7 seconds, and without them around 0.7. So when you say something and nothing on the screen changed, the loop now sends only your words, since the model has seen these windows already.
+So now there are two jobs. The eyes get a picture of a window when it changes, and turn it into a list:
 
-The other part was the speech recognition. It waits about two seconds before it calls a sentence final, just in case you go on. Now the loop takes the sentence after 0.8 seconds of silence.
+```text
+main "area" 0,48,1000,629
+event "Crit 10 AM" (Thu 14) 433,195,563,269
+event "Creative review 1 PM" (Thu 14) 433,369,563,448
+```
 
-Then it was too fast for Calendar. If you type "Design review 14 March 2030 at 3 PM" as the title, it picks the date and the time out of it, but I had to give it a moment before pressing return, so there's a pause of 0.3 seconds between text and a key now. The wording matters as well. "Thursday, 14 March, 3 PM" without the year stayed a plain title, and the event landed on the current hour.
+And the hands only get these lists and your words, and never a picture. It's the same model for both, but the slow part is now done before you say anything, since the screen was already read after the last change. The hands can work with a list that's a bit old as well, because there's still the check from before. The loop compares the pixels around the target before every click, so if the map below a button is different but the button is the same, it just clicks.
 
-With these changes and the steps spoken one by one, all five runs were right. When I only said "put the design review in the calendar", it was a lot less reliable. It tried to drag over the hours in the timeline, and often ended up at the wrong time.
+**It waited for you to finish.** Now each sentence goes out when it's complete, and the next one follows. While you say "six or seven, and I'm in", the first half of the message is already being typed.
 
-The email, the calendar and the names are made up, but the apps also hold my real data, so I didn't want the model to see or touch anything else in them. From Mail it only gets the one window with the test email, and it can read it but not click in it. I added that second part after the model pressed `cmd+n` while Mail was in front, and a new message opened. The loop stopped right there, as it does whenever one of these apps opens another window.
+<NumberBand value="1.1 s" note="it was 2 to 5">
+  from the last word that you say to the first action, in the median of 8 runs on a test page with the same three windows. All 8 did everything right.
+</NumberBand>
+
+What surprised me was how much the format of the list matters. When the model wrote the place first and then the name of the thing, it was about 60 pixels off. With the name first and then a box around it, it was 2. And it sometimes left out the empty page of the text editor, since there's nothing on it to list, so now every list has to start with the main area of the window.
+
+Nothing in these windows is private, but the apps also hold my real data, so the loop only captures the one window of each app that I name. It can also be told to only read a window and never click in it, and it stops when one of these apps opens another window. I added that after the model once pressed `cmd+n` while Mail was in front, and a new message opened.
 
 ### What's still missing
 
-Even on the Mac, this is still a script with pictures, not a live session. With a normal chat API each picture is a new request, the model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.
+Even on the Mac, this is still a script with pictures, not a live session. With a normal chat API each picture is a new request, so reading a window again takes a second or two after it changed. The model can't see anything while it's writing, and it can't change its mind in the middle of a reply. For that, the model has to take new frames into a session that's already running.
 
 It's starting to come to open models. [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime) takes in a video stream and writes text at the same time, but it's not trained to control a computer, and [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/stable/serving/video_stream_api/) can process frames as they arrive, but it only answers when you send a question. [OpenSkydive-9B](https://openskydive.ai/) does the controlling part, it's an early preview of a small model that watches live frames and moves the mouse. So the pieces are there, and the rest of it, the clock, the command lines, the diff, the stale check and giving the mouse back, is normal code you can write today.
 
@@ -418,6 +421,8 @@ What I like most here is that the model is not a new one, OpenAI changed the loo
 - [Skydive in the OpenAI Help Center](https://help.openai.com/articles/20001745)
 - [Skydive documentation](https://learn.chatgpt.com/codex/features/skydive)
 - [Protocol notes of the open source client freefall](https://github.com/colonelpanic8/freefall/blob/main/docs/protocol.md)
+- [Meet Skydive in ChatGPT (OpenAI, video)](https://www.youtube.com/watch?v=PTuBIC_1tmc)
+- [Kokoro, the voice in the recording](https://huggingface.co/hexgrad/Kokoro-82M)
 - [The open loop in this post, `examples/skydive-loop`](https://github.com/spa5k/saybackend/tree/main/examples/skydive-loop)
 - [OpenSkydive](https://openskydive.ai/)
 - [MOSS-VL-Realtime](https://huggingface.co/OpenMOSS-Team/MOSS-VL-Realtime)

@@ -766,32 +766,32 @@ export function TaskTime() {
 /* 7. The open loop, from its own log                                  */
 /* ------------------------------------------------------------------ */
 
-// Milliseconds since the first picture. DeepSeek V4.1 Flash on Fireworks,
+// Milliseconds since the first picture. DeepSeek V4.1 Flash, ultrafast,
 // the run closest to the median of ten for each design.
 const STEP_RUN = {
   waits: [
-    [15, 1368],
-    [1517, 2612],
-    [2666, 3765],
-    [3831, 5212],
-    [5251, 6499],
-    [6549, 8191],
-    [8232, 9789],
-    [9850, 11113],
+    [11, 771],
+    [812, 1523],
+    [1560, 2288],
+    [2329, 3288],
+    [3330, 4179],
+    [4212, 5405],
+    [5445, 6944],
+    [7006, 7983],
   ],
-  actions: [1471, 2631, 3799, 5218, 6520, 8201, 9816, 11141],
+  actions: [772, 1524, 2290, 3288, 4180, 5406, 6956, 7984],
 }
 const STREAM_RUN = {
-  waits: [[19, 1001]],
-  actions: [1011, 1049, 1146, 1155, 1155, 1156, 1177, 1374],
+  waits: [[8, 788]],
+  actions: [789, 790, 790, 790, 791, 791, 792, 792],
 }
 
 /** Two runs of the same task on one time axis. */
 export function OpenLoopTrace() {
   const [zoom, setZoom] = useState(false)
-  const span = zoom ? 2000 : 12000
+  const span = zoom ? 1000 : 9000
   const at = (ms: number) => 20 + (ms / span) * 590
-  const ticks = zoom ? [0, 500, 1000, 1500, 2000] : [0, 3000, 6000, 9000, 12000]
+  const ticks = zoom ? [0, 250, 500, 750, 1000] : [0, 3000, 6000, 9000]
 
   return (
     <Figure
@@ -809,7 +809,7 @@ export function OpenLoopTrace() {
               onClick: () => setZoom(false),
             },
             {
-              label: 'First two seconds',
+              label: 'First second',
               active: zoom,
               onClick: () => setZoom(true),
             },
@@ -820,18 +820,18 @@ export function OpenLoopTrace() {
       <svg
         viewBox="0 0 640 230"
         role="img"
-        aria-label="Two measured runs of one form. With one command for each picture, the model is asked again before every command, and the invoice is saved after 11.1 seconds. With a streamed script there is one wait of about one second, then all eight commands run, and the invoice is saved after 1.4 seconds."
+        aria-label="Two measured runs of one form. With one command for each picture, the model is asked again before every command, and the invoice is saved after 8 seconds. With a streamed script there is one wait of 0.8 seconds, then all eight commands run within a few milliseconds."
       >
         {[
           {
             name: 'One command for each picture',
-            end: '11.1 s',
+            end: '8.0 s',
             y: 40,
             run: STEP_RUN,
           },
           {
             name: 'A script, run as it arrives',
-            end: '1.4 s',
+            end: '0.8 s',
             y: 126,
             run: STREAM_RUN,
           },

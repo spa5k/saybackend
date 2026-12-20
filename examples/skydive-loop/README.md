@@ -51,15 +51,20 @@ Rate: 95. If it asks for a PO number, it is 4471."
 ## Several apps and a voice
 
 ```bash
-say -o speech.aiff "Click the plus button in the calendar. [[slnc 3500]] \
-Type the name, the day and the time from the email, all in one line."
+npx http-server examples/skydive-loop -p 4460 &   # any static server
+open -a Safari http://localhost:4460/trail.html   # a trail that does not exist
+say -o speech.aiff "Can you show me the full map? [[slnc 2000]] \
+And then the 3D terrain. [[slnc 2000]] Keep scrolling."
 
 node examples/skydive-loop/loop.mjs diff \
-  --mac "Calendar,Mail:Design review:read" --voice speech.aiff
+  --mac "Safari:Gull Coast" --voice speech.aiff
 ```
 
-- Write the apps with a comma between them. Each window is a picture of its
-  own, and after the first look the model gets only the windows that changed.
+- `talk.mjs` is the loop for a voice. After a change, one model turns the
+  picture of a window into a list of what is in it, with the places. Another
+  one gets these lists and your words, and never a picture, so it answers fast.
+- Write several apps with a comma between them, such as
+  `"Calendar:Calendar,Mail:Design review:read"`.
 - `Mail:Design review` is the window of Mail with this text in its title. The
   loop stops when that app opens another window.
 - With `:read` at the end, the model can read the window but can't click or
@@ -69,8 +74,7 @@ node examples/skydive-loop/loop.mjs diff \
 - The speech becomes text on your Mac, with macOS 26 or later. The file is read
   at the speed of speech, and it makes no sound.
 
-Set `PI_MODEL=accounts/fireworks/routers/deepseek-v4p1-flash-1214-ultrafast` for
-the faster endpoint of the same model. The video with the voice uses it.
+The default model is DeepSeek V4.1 Flash on the ultrafast endpoint of Fireworks.
 
 Set `PI_PROVIDER` and `PI_MODEL` for another model, and `CHROME` for another
 browser path. Each run sends pictures of the test page to that provider.

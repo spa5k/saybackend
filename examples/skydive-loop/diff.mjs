@@ -180,6 +180,19 @@ function sameBox(before, old, after, now) {
   return true
 }
 
+/** One part of a picture, as a picture. */
+export function crop({ data, width }, { left, top, right, bottom }) {
+  const rows = []
+  for (let y = top; y < bottom; y += 1) {
+    rows.push(data.subarray((y * width + left) * 3, (y * width + right) * 3))
+  }
+  return {
+    data: Buffer.concat(rows),
+    width: right - left,
+    height: bottom - top,
+  }
+}
+
 /**
  * Where is the thing that the model wanted to click? The same place, a new
  * place when the content moved, or null when the model has to look again.

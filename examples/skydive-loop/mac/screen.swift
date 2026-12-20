@@ -244,11 +244,21 @@ final class Hands {
   func scroll(_ point: CGPoint, _ by: Int) async throws {
     try check(point)
     try await glide(to: point)
-    let event = CGEvent(
-      scrollWheelEvent2Source: source, units: .line, wheelCount: 1, wheel1: Int32(by), wheel2: 0,
-      wheel3: 0)
-    event?.setIntegerValueField(.eventSourceUserData, value: ours)
-    event?.post(tap: .cghidEventTap)
+    // A line is 16 pixels. Many small steps look like a hand, not like a jump.
+    let (pixels, steps) = (Double(by) * 16, 30)
+    var done = 0.0
+    for step in 1...steps {
+      if user.hasTheMouse { throw Failure("user") }
+      let t = Double(step) / Double(steps)
+      let next = (pixels * t * (2 - t)).rounded()
+      let event = CGEvent(
+        scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(next - done),
+        wheel2: 0, wheel3: 0)
+      event?.setIntegerValueField(.eventSourceUserData, value: ours)
+      event?.post(tap: .cghidEventTap)
+      done = next
+      try await Task.sleep(for: .milliseconds(12))
+    }
   }
 
   /// Keys go to this app and never to the app that you use now.

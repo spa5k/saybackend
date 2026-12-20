@@ -11,11 +11,10 @@
 //   node loop.mjs diff --mac "TextEdit" --task "..."   a real app on this Mac
 //   node loop.mjs diff --mac "Calendar,Mail:Lunch:read" --voice speech.aiff
 //       two apps. The model can only read the Mail window with "Lunch" in its
-//       title. The task comes from a voice (also without --mac).
+//       title. The task comes from a voice, see talk.mjs.
 //
 // Add --save to keep the pictures that the model gets, in a new temp folder.
 // Add --record with a file (Mac) or a folder (Chrome) to keep what happened.
-import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -24,7 +23,9 @@ import sharp from 'sharp'
 
 import { openChrome } from './chrome.mjs'
 import { compare, contains, follow, size, withContext } from './diff.mjs'
-import { listen, openMac } from './mac.mjs'
+import { openMac } from './mac.mjs'
+import { openModel } from './model.mjs'
+import { talk } from './talk.mjs'
 
 const mode = process.argv[2] ?? 'stream'
 const moves = process.argv.includes('--moves')
@@ -38,19 +39,14 @@ const value = (name) =>
     : undefined
 const mac = value('--mac')
 const voice = value('--voice')
-const PROVIDER = process.env.PI_PROVIDER ?? 'fireworks'
-const MODEL =
-  process.env.PI_MODEL ?? 'accounts/fireworks/models/deepseek-v4p1-flash'
-const TURNS = voice ? 40 : 20
+const TURNS = 20
 
-const GOAL = voice
-  ? 'The user talks to you while you work. Do only what the user said so far. Never make up a value that the user did not say and the screen does not show. When you did all of it, send done, and you get the next words of the user.'
-  : mac
-    ? `Task: ${value('--task')}`
-    : order
-      ? 'Task: Create and send a new invoice. Customer: Northwind Ltd. Item: Design. Hours: 12. Rate: 95. If it asks for a PO number, it is 4471.'
-      : 'Task: Create an invoice. Customer: Northwind Ltd. Amount: 1240. Note: Net 30. Set priority to Urgent, then save the invoice.'
-const longer = order || mac || voice
+const GOAL = mac
+  ? `Task: ${value('--task')}`
+  : order
+    ? 'Task: Create and send a new invoice. Customer: Northwind Ltd. Item: Design. Hours: 12. Rate: 95. If it asks for a PO number, it is 4471.'
+    : 'Task: Create an invoice. Customer: Northwind Ltd. Amount: 1240. Note: Net 30. Set priority to Urgent, then save the invoice.'
+const longer = order || mac
 const SYSTEM = (
   WIDTH,
   HEIGHT,
@@ -136,14 +132,15 @@ async function jpeg(frame, box, scale = 1) {
 let typed = false
 
 /** Run one command. The answer is the reason that it did not run, if any. */
-async function runCommand(line, at) {
+async function runCommand(line, at, to) {
   const [name] = line.split(' ')
   const rest = line.slice(name.length).trim()
   if (name === 'click') return screen.click(at)
   if (name === 'double') return screen.double(at)
   if (name === 'text') {
     typed = true
-    return screen.text(rest)
+    // A space before the words is part of the text.
+    return screen.text(line.slice('text '.length))
   }
   if (name === 'key') {
     // An app needs a moment to read the new text before return or tab.
@@ -155,15 +152,11 @@ async function runCommand(line, at) {
     await sleep(Math.min(Number(rest), 3000))
     return undefined
   }
-  const places = rest.match(PLACE)
-  if (name === 'drag') return screen.drag(place(places[0]), place(places[1]))
+  if (name === 'drag') return screen.drag(at, to)
   return screen.scroll(at, Number(rest.split(' ').pop()))
 }
 
 /* ---------------- what the model sees ---------------- */
-
-// What you said and the model did not get yet.
-const said = []
 
 // The parts of the screen that the model got, by number, and how much each
 // was enlarged. A part is at least a quarter of the screen, and it fills a
@@ -195,11 +188,6 @@ if (split) {
 /** All the windows, or only the ones that changed since the last look. */
 async function viewWindows(before, after) {
   const changes = before ? compare(before, after).parts : []
-  // You said something new and the model knows this screen. Without a picture,
-  // the first command comes back about twice as fast.
-  if (before && !changes.length && said.length) {
-    return { text: 'The windows are still as you saw them.', images: [] }
-  }
   const changed = parts.filter((part) =>
     changes.some(
       (box) =>
@@ -315,73 +303,46 @@ function place(text) {
   }
 }
 
-/* ---------------- the model: pi in RPC mode, with no tools ---------------- */
-
-const pi = spawn(
-  'pi',
-  [
-    ['--mode', 'rpc'],
-    ['--provider', PROVIDER],
-    ['--model', MODEL],
-    ['--thinking', 'off'],
-    [
-      '--system-prompt',
-      SYSTEM(Math.round(WIDTH * ZOOM), Math.round(HEIGHT * ZOOM)),
-    ],
-    ['--no-session', '--no-tools', '--no-extensions', '--no-skills'],
-    ['--no-context-files', '--no-mcp'],
-  ].flat(),
-  { cwd: tmpdir(), stdio: ['pipe', 'pipe', 'inherit'] },
-)
-const send = (command) => pi.stdin.write(`${JSON.stringify(command)}\n`)
-let tokens = 0
-let onEvent = () => {}
-let partial = ''
-pi.stdout.setEncoding('utf8').on('data', (chunk) => {
-  partial += chunk
-  const lines = partial.split('\n')
-  partial = lines.pop()
-  for (const line of lines) if (line) onEvent(JSON.parse(line))
-})
-
-/** Send the pictures, and call `onLine` for each command as it completes. */
-function ask(message, images, onLine) {
-  return new Promise((resolve, reject) => {
-    let text = ''
-    onEvent = (event) => {
-      const update = event.assistantMessageEvent
-      if (update?.type === 'text_delta') {
-        text += update.delta
-        const lines = text.split('\n')
-        text = lines.pop()
-        lines.forEach(onLine)
-      }
-      if (event.type === 'message_end' && event.message.usage) {
-        const { input, cacheRead } = event.message.usage
-        tokens += input + cacheRead
-      }
-      if (event.message?.stopReason === 'error') {
-        reject(new Error(event.message.errorMessage))
-      }
-      if (event.type === 'agent_settled') {
-        onLine(text)
-        resolve()
-      }
-    }
-    send({
-      type: 'prompt',
-      message,
-      images: images.map((data) => ({
-        type: 'image',
-        data,
-        mimeType: 'image/jpeg',
-      })),
-    })
-  })
-}
-
 /* ---------------- the loop ---------------- */
 
+if (voice) {
+  let pictureCount = 0
+  const began = performance.now()
+  const events = await talk({
+    voice,
+    screen,
+    jpeg,
+    run: runCommand,
+    whenUser: (stop) => (onUser = stop),
+    log: (text) =>
+      console.log(
+        `${Math.round(performance.now() - began)} ms`.padStart(9),
+        text,
+      ),
+    save(data) {
+      if (!pictures) return undefined
+      pictureCount += 1
+      const file = join(pictures, `${pictureCount}.jpg`)
+      writeFileSync(file, data, 'base64')
+      return file
+    },
+  })
+  if (pictures) {
+    const since = screen.recordingSince?.() ?? began
+    writeFileSync(
+      join(pictures, 'events.json'),
+      JSON.stringify(
+        events.map((event) => ({ ...event, at: event.at - since })),
+      ),
+    )
+    console.log(`pictures in ${pictures}`)
+  }
+  process.exit(0)
+}
+
+const model = openModel(
+  SYSTEM(Math.round(WIDTH * ZOOM), Math.round(HEIGHT * ZOOM)),
+)
 if (moves && !mac) await screen.inPage('showBanner()')
 
 const start = performance.now()
@@ -390,38 +351,11 @@ const log = (text) =>
 
 // The parts and the commands with their times, for --save.
 const events = []
-let listening = false
-let onSpeech = () => {}
-if (voice) {
-  listening = true
-  listen(voice, {
-    onText(text) {
-      log(`you said: ${text}`)
-      events.push({ at: performance.now() - start, said: text })
-      said.push(text)
-      onSpeech()
-    },
-    onEnd() {
-      listening = false
-      onSpeech()
-    },
-  })
-}
-
 let message = GOAL
 let done = false
-let idle = true
 let seen
 let turn = 0
 for (; turn < TURNS && !done; turn += 1) {
-  // With nothing left to do, wait for the next thing that you say.
-  if (voice && idle) {
-    while (!said.length && listening) {
-      await new Promise((resolve) => (onSpeech = resolve))
-    }
-    if (!said.length) break
-    idle = false
-  }
   // Wait until you leave the mouse alone.
   await screen.ready?.()
   const now = turn === 0 ? await look() : await settled()
@@ -445,7 +379,7 @@ for (; turn < TURNS && !done; turn += 1) {
   let why = 'The screen changed'
   const stop = (line) => {
     skipped ??= line
-    send({ type: 'abort' })
+    model.stop()
   }
   onUser = () => {
     if (skipped) return
@@ -455,25 +389,27 @@ for (; turn < TURNS && !done; turn += 1) {
     stop('the next command')
   }
   let queue = Promise.resolve()
-  const speech = said.splice(0).map((words) => `The user says: "${words}"`)
-  await ask([message, ...speech, text].join('\n'), images, (raw) => {
+  await model.ask(`${message}\n${text}`, images, (raw) => {
     const line = raw.trim()
     if (!line) return
     // One command after the other, while the next ones still arrive.
     queue = queue.then(async () => {
-      if (skipped || done || (voice && idle)) return
+      if (skipped || done) return
       if (line === 'done') {
         // In the longer task, done only counts after a look at the result.
-        const finished = !longer || ran.length === 0
-        if (voice) idle = finished
-        else done = finished
+        done = !longer || ran.length === 0
         return
       }
       if (!isCommand(line)) {
         log(`not a command: ${line}`)
         return
       }
-      let target
+      // "drag #1 10,20 30,40" ends in the window where it starts.
+      const ends = line.startsWith('drag') ? line.match(PLACE) : []
+      const window = ends[0]?.match(/^#\d+ /)?.[0] ?? ''
+      const to =
+        ends[1] && place(ends[1].startsWith('#') ? ends[1] : window + ends[1])
+      let target = ends[0] && place(ends[0])
       if (/^(click|double|drag|scroll)/.test(line) && !place(line)) {
         why = 'A place needs the number of its window, such as #1'
         stop(line)
@@ -501,7 +437,7 @@ for (; turn < TURNS && !done; turn += 1) {
         }
         if (target.y !== wanted.y) log(`followed to ${target.x},${target.y}`)
       }
-      const error = await runCommand(line, target)
+      const error = await runCommand(line, target, to)
       if (error) {
         if (error !== 'user') why = `It did not run, because ${error}`
         stop(line)
@@ -519,7 +455,7 @@ for (; turn < TURNS && !done; turn += 1) {
     : 'The commands ran.'
 }
 
-log(`end: ${turn} turns, ${tokens} input tokens`)
+log(`end: ${turn} turns, ${model.tokens} input tokens`)
 if (pictures) {
   writeFileSync(
     join(pictures, 'events.json'),
@@ -529,4 +465,4 @@ if (pictures) {
 }
 if (screen.inPage) console.log(await screen.inPage('result()'))
 await screen.close()
-pi.stdin.end()
+model.close()
