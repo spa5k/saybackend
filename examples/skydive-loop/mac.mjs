@@ -1,16 +1,36 @@
 // The screen is one or more apps on this Mac. The Swift helper in
 // mac/screen.swift captures their windows, and moves the real mouse.
 import { execFileSync, spawn } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, statSync } from 'node:fs'
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 /** Compile a Swift file once, and again when it changes. */
 export function build(name) {
-  const from = new URL(`mac/${name}.swift`, import.meta.url).pathname
+  const here = (file) => new URL(`mac/${file}.swift`, import.meta.url).pathname
+  const from = name === 'listen' ? [here(name)] : [here(name), here('hands')]
   const to = join(tmpdir(), `skydive-${name}`)
-  if (!existsSync(to) || statSync(to).mtimeMs < statSync(from).mtimeMs) {
-    execFileSync('swiftc', ['-O', from, '-o', to], { stdio: 'inherit' })
+  const old = (file) => statSync(to).mtimeMs < statSync(file).mtimeMs
+  if (!existsSync(to) || from.some(old)) {
+    // Swift runs the top of a file only when its name is main.swift.
+    const main = join(
+      mkdtempSync(join(tmpdir(), 'skydive-build-')),
+      'main.swift',
+    )
+    copyFileSync(from[0], main)
+    execFileSync(
+      'swiftc',
+      ['-O', '-suppress-warnings', main, ...from.slice(1), '-o', to],
+      {
+        stdio: 'inherit',
+      },
+    )
   }
   return to
 }
@@ -89,8 +109,8 @@ export async function openMac({ app, record, onUser, onStop }) {
   }
 }
 
-/** Turn a sound file into text, at the speed of speech. */
-export function listen(file, { onText, onEnd }) {
+/** Turn a sound file, or "mic", into text at the speed of speech. */
+export function listen(file, { onText, onEnd, onHearing = () => {} }) {
   const helper = spawn(build('listen'), [file], {
     stdio: ['ignore', 'pipe', 'inherit'],
   })
@@ -101,7 +121,8 @@ export function listen(file, { onText, onEnd }) {
     const lines = partial.split('\n')
     partial = lines.pop()
     for (const line of lines) {
-      const { text } = JSON.parse(line)
+      const { text, hearing } = JSON.parse(line)
+      if (hearing) onHearing(hearing)
       if (text) onText(text)
     }
   })

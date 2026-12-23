@@ -74,6 +74,28 @@ node examples/skydive-loop/loop.mjs diff \
 - The speech becomes text on your Mac, with macOS 26 or later. The file is read
   at the speed of speech, and it makes no sound.
 
+## Talk to your own Mac
+
+```bash
+node examples/skydive-loop/live.mjs
+```
+
+It listens to the microphone and works in the window that is in front. The app
+that starts it needs the Microphone, Screen Recording and Accessibility
+permissions. The first start takes about a minute, while macOS prepares its
+text recognition.
+
+- Say "open Safari", "click on pricing", "scroll down" or "write that I am late".
+- Say "stop" to stop it, and "stop listening" or "start listening" to pause it.
+  Move the mouse to take over. Press Esc twice to end it.
+- Your Mac reads the window itself. The model gets the text in the window and
+  your words, and never a picture or your voice. That text goes to the
+  provider, so do not talk to it with something secret in front.
+- It asks for a spoken yes before it clicks a button such as Send, Delete or
+  Buy. It knows them by their words, so an icon without a name gets no question.
+- It does not read or control password managers and terminals.
+- It can't use what has no text and no name, such as a drawing or a map.
+
 The default model is DeepSeek V4.1 Flash on the ultrafast endpoint of Fireworks.
 
 Set `PI_PROVIDER` and `PI_MODEL` for another model, and `CHROME` for another
