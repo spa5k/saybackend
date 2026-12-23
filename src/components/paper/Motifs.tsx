@@ -24,6 +24,7 @@ export type MotifName =
   | 'stream'
   | 'orbit'
   | 'pulse'
+  | 'live'
   | 'sandbox'
   | 'window'
   | 'order'
@@ -59,6 +60,7 @@ export const PAPER_OF: Record<MotifName, PaperName> = {
   stream: 'ruled',
   orbit: 'plus',
   pulse: 'ruled',
+  live: 'ruled',
   sandbox: 'plus',
   window: 'ruled',
   order: 'dots',
@@ -1019,6 +1021,25 @@ export function Motif({ name, labels, accent }: Omit<MotifSpec, 'paper'>) {
           />
         </g>
       )
+    case 'live':
+      // Pictures never stop on the top line, and commands come back below.
+      return (
+        <g filter="url(#pp-marker)">
+          {Array.from({ length: 11 }, (_, index) => (
+            <Pop
+              key={index}
+              x={650 + index * 52}
+              y={60}
+              w={40}
+              h={72}
+              fill={L}
+            />
+          ))}
+          {[20, 108, 150, 262, 318, 436, 490].map((x) => (
+            <Pop key={x} x={650 + x} y={178} w={34} h={34} fill={A} />
+          ))}
+        </g>
+      )
     case 'layers':
       return (
         <g filter="url(#pp-marker)">
@@ -1196,6 +1217,15 @@ export function MiniMotif({ name }: { name: MotifName }) {
       [44, 4, 6, 26, G],
       [56, 10, 6, 20, G],
       [68, 15, 82, 4, G],
+    ],
+    live: [
+      ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map(
+        (x): [number, number, number, number, string] => [x * 15, 2, 11, 16, L],
+      ),
+      [8, 24, 10, 9, A],
+      [44, 24, 10, 9, A],
+      [62, 24, 10, 9, A],
+      [112, 24, 10, 9, A],
     ],
     sandbox: [
       [0, 2, 64, 30, S],

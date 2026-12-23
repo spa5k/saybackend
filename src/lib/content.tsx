@@ -106,6 +106,7 @@ const readingTimes: Record<string, number> = {
   '2026-dec-cliproxyapi-setup-fixes': 8,
   '2026-dec-golang-dockerfile-best-practices': 8,
   '2026-dec-uuidv7-postgres-functions-size': 7,
+  '2026-dec-openai-skydive-how-it-works': 14,
   '2026-nov-code-mode-explained': 9,
   '2026-nov-code-mode-pi': 10,
   '2026-nov-code-mode-claude-code': 9,

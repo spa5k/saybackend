@@ -923,6 +923,30 @@ const graph =
     ]
   }
 
+/* Pictures flow without a stop, and commands come back under them. The
+ * pointer is your own mouse: the commands after it are skipped. */
+const live: Scene = (t, p) => {
+  const cut = at(p, t, 0.62, 0.2, 0.4)
+  const shapes: Array<Shape> = [{ k: 'far', d: seg(0, 140, W) }]
+  let frames = ''
+  for (let i = 0; i < 26; i += 1) {
+    frames += rise((i * 40 + t * 50) % 1040, 34, 84)
+  }
+  shapes.push({ k: 'bar', c: 'lilac', d: frames })
+  for (let i = 0; i < 12; i += 1) {
+    const x = 40 + i * 80 + noise(i) * 30
+    const ran = x + 34 < cut
+    shapes.push({
+      k: ran ? 'bar' : 'line',
+      c: 'amber',
+      d: seg(x, 140, x + 34),
+    })
+  }
+  shapes.push({ k: 'bold', d: rise(cut, 14, 186) })
+  shapes.push({ k: 'node', d: dot(cut, 140) })
+  return shapes
+}
+
 const scenes: Partial<Record<string, Scene>> = {
   'rust-target-directory-disk-space': store('twice'),
   'rust-build-cache-worktrees-mbx': store('shared'),
@@ -936,6 +960,7 @@ const scenes: Partial<Record<string, Scene>> = {
   'tanstack-start-server-functions-wire': graph('cut'),
   'solid-start-mode-vs-tanstack-start-solid': graph('reads'),
   'blog-on-tanstack-start-cloudflare-workers': graph('files'),
+  'openai-skydive-how-it-works': live,
   'code-mode-explained': sandbox('plain'),
   'code-mode-pi': sandbox('nested'),
   'code-mode-claude-code': sandbox('gates'),

@@ -34,6 +34,7 @@ const TILE_VIEW: Record<MotifName, string> = {
   stream: '640 20 600 260',
   orbit: '680 10 520 280',
   pulse: '630 30 610 240',
+  live: '630 20 610 260',
   sandbox: '620 10 620 280',
   window: '630 30 610 240',
   order: '630 30 600 240',
