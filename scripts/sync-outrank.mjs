@@ -1,5 +1,6 @@
 // Pulls published Outrank articles into a local JSON file so /guides can be
 // prerendered. Runs before dev and build. The API key never leaves this script.
+import { existsSync } from 'node:fs'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { BlogClient } from 'outrank-next-js-blog'
 
@@ -15,6 +16,7 @@ const apiKey = (
   process.env.OUTRANK_API_KEY ?? process.env.OUTRANK_BLOG_API_KEY
 )?.trim()
 const required = process.argv.includes('--required')
+const committedSnapshot = existsSync(output)
 
 async function write(articles) {
   await mkdir(new URL('./', output), { recursive: true })
@@ -22,9 +24,17 @@ async function write(articles) {
 }
 
 if (!apiKey) {
+  // Cloudflare preview/PR builds do not get production env vars. Fall back
+  // to the committed snapshot so they render /guides instead of failing.
+  if (committedSnapshot) {
+    console.log(
+      '[outrank] OUTRANK_API_KEY not set; using the committed articles snapshot.',
+    )
+    process.exit(0)
+  }
   if (required) {
     throw new Error(
-      'OUTRANK_API_KEY is not set. Add it to .env so the build does not ship an empty /guides.',
+      'OUTRANK_API_KEY is not set and no committed snapshot exists. Add the key to .env so the build does not ship an empty /guides.',
     )
   }
   console.warn('[outrank] OUTRANK_API_KEY not set; /guides will be empty.')
