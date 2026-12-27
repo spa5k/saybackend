@@ -1,0 +1,388 @@
+---
+title: "O melhor Dockerfile para Golang, otimize seu Dockerfile"
+seoTitle: "Dockerfile para Golang: construa imagens Go pequenas e rápidas"
+description: "Construa o melhor Dockerfile para Golang: builds multi-stage, cache de dependências, imagens base scratch e dicas de .dockerignore para containers Go pequenos e rápidos."
+date: "2024-06-06"
+updated: "2025-03-25"
+oldPath: "02-golang-dockerfile"
+tags:
+  - "docker"
+  - "golang"
+  - "dockerfile"
+  - "optimization"
+  - "best-practices"
+  - "performance"
+  - Optimized Dockerfile for Golang
+  - Best Dockerfile practices for Golang
+  - Golang Dockerfile optimization techniques
+  - Multi-stage Dockerfile build Golang
+  - Reduce Docker image size Golang
+  - Dockerfile performance tips Golang
+  - Golang containerization best practices
+  - Lightweight Docker image for Golang
+  - Golang Dockerfile build process
+  - Efficient Dockerfile for Go applications
+  - Speed up Golang Docker builds
+  - Dockerfile improvements for Go
+  - Minimal Docker image for Golang
+  - Golang Docker multi-stage builds
+  - Best Golang Dockerfile examples
+  - Optimize Go app Docker build
+  - Creating efficient Docker images for Golang
+  - Golang Docker build optimization tips
+  - Advanced Dockerfile for Golang
+  - Reducing Docker build time for Go applications
+faqs:
+  - question: "Por que usar um Dockerfile multi-stage para Go?"
+    answer: "Ela mantém a imagem final pequena e segura: compile em um estágio de builder e depois copie apenas o binário resultante (e os arquivos necessários) para um estágio de runtime mínimo."
+  - question: "Como posso acelerar os builds Docker de Go?"
+    answer: "Faça cache das dependências: copie `go.mod`/`go.sum` primeiro, baixe os módulos e depois copie o resto do código-fonte. Isso preserva o cache de camadas quando o código muda mas as dependências não."
+  - question: "Devo usar `scratch` ou `distroless` para a imagem de runtime?"
+    answer: "`scratch` é a menor, mas pode ser incômoda para certificados e debugging. Distroless (ou uma base slim) é um bom equilíbrio para muitos serviços de produção."
+  - question: "Como lidar com certificados CA em imagens mínimas?"
+    answer: "Se a sua aplicação faz requisições HTTPS, garanta que os certificados CA estejam disponíveis no estágio de runtime (copiando-os ou usando uma imagem base que os inclua)."
+  - question: "Qual é o jeito mais fácil de manter as imagens reproduzíveis?"
+    answer: "Fixe as versões das imagens base, mantenha as flags de build consistentes e prefira builds determinísticos (mesmas entradas → mesmo artefato)."
+ogImage: "/images/dockerfile-golang-og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+import FirstBuild from "./1_first_build.png";
+import FirstRun from "./2_first_run.png";
+import OptimizedBuild from "./3_optimized_build.png";
+import DebianBuild from "./4_debian_build.png";
+
+## Introdução
+
+O Dockerfile de Go usual funciona, mas muitas vezes embarca o compilador, o cache de build e os símbolos de debug junto com a aplicação. Podemos remover a maior parte disso com um build multi-stage, cache de dependências e um binário stripped.
+
+## Dockerfile genérico
+
+Em geral, você vai encontrar este Dockerfile comum para Golang:
+
+> Sempre é recomendado usar a versão mais recente do Golang, (mas não use a tag latest, mantenha a versão fixada no código)
+
+```dockerfile
+FROM golang:1.24-alpine
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+COPY . .
+
+RUN go build -o main .
+
+CMD ["./main"]
+```
+
+### Faça o build do Dockerfile
+
+```bash
+docker build -t golang-app .
+```
+
+<Picture
+  src={FirstBuild}
+  alt="Build do Docker"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+É uma imagem absolutamente terrível, 490MB, mesmo com alpine. Vamos otimizá-la aos poucos.
+
+### Execute o Dockerfile
+
+```bash
+docker run -d -p 8080:8080 golang-app
+```
+
+<Picture src={FirstRun} alt="Execução do Docker" inferSize formats={["avif", "webp"]} />
+
+Está rodando tranquilamente, na porta 8080.
+
+dê um ping no endpoint de healthcheck:
+
+```bash
+curl http://localhost:8080/health
+```
+
+recebemos uma resposta de sucesso, então está funcionando.
+
+```json
+{ "status": "healthy" }
+```
+
+## Otimizando o Dockerfile
+
+Para otimizar seu Dockerfile, você pode usar builds multi-stage, que ajudam a reduzir o tamanho da imagem final e a melhorar os tempos de build. Aqui está uma versão otimizada do Dockerfile:
+
+```dockerfile
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o main .
+
+# Final stage
+FROM alpine:latest
+
+WORKDIR /root/
+
+COPY --from=builder /app/main .
+
+CMD ["./main"]
+```
+
+- Faça o build do Dockerfile
+
+```bash
+docker build -t golang-app .
+```
+
+<Picture
+  src={OptimizedBuild}
+  alt="Build otimizado"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+São apenas 20.39 MB, o que mais você pode querer? De 490MB para 20.39MB, uma redução de 95% no tamanho; e não só isso, há também cache das dependências, então os builds seguintes são mais rápidos.
+
+### Explicação do Dockerfile
+
+- **Builds multi-stage**: o ambiente de build fica separado da imagem de runtime, então a imagem final só precisa do binário compilado.
+- **Imagem base Alpine**: usar `alpine:latest` como imagem base do estágio final garante um footprint mínimo.
+- **Variáveis de ambiente**: definir `CGO_ENABLED=0` e `GOOS=linux` garante que o binário é estaticamente linkado e compatível com Linux.
+- **Cache**: com builds multi-stage, podemos usar o cache de build multi-stage do Docker para fazer cache das dependências e das camadas intermediárias, o que acelera o processo de build.
+- **LD Flags**: usar `-ldflags="-w -s"` para remover do binário as informações de debug e os símbolos, o que ajuda a reduzir o tamanho do binário.
+
+## Dicas adicionais de otimização
+
+### Use .dockerignore
+
+Crie um arquivo `.dockerignore` para excluir arquivos desnecessários do contexto de build, o que pode acelerar o processo de build e reduzir o tamanho da imagem.
+
+```plaintext
+# .dockerignore
+.git
+build
+random_stuff
+bin
+dist
+```
+
+> Garanta que apenas os arquivos necessários para o build estejam incluídos no contexto de build. E também os assets que são necessários.
+
+### Faça cache das dependências
+
+Aproveite o cache de camadas do Docker copiando os arquivos `go.mod` e `go.sum` primeiro e rodando `go mod download` antes de copiar o resto dos arquivos da aplicação. Assim, as dependências só são baixadas se mudarem.
+
+### Minimize as camadas
+
+Combine vários comandos `RUN` em uma única camada para reduzir o número de camadas na imagem final.
+
+```dockerfile
+RUN apk add --no-cache git && \
+    go mod download && \
+    go build -o main .
+```
+
+<Callout type="info">
+  No nosso caso, não importa muito se combinamos os comandos RUN ou não, dei
+  isso apenas como exemplo.
+</Callout>
+
+### Use imagem base scratch
+
+Para a menor imagem possível, você pode usar a imagem base `scratch`. Isso é útil para aplicações simples que não exigem bibliotecas adicionais.
+
+```dockerfile
+# syntax=docker/dockerfile:1
+# Build stage
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o main .
+
+# Final stage
+FROM scratch
+
+COPY --from=builder /app/main .
+
+CMD ["./main"]
+```
+
+<Callout type="info">
+  A menor nem sempre é a melhor; é importante considerar os trade-offs e
+  escolher a melhor imagem base para a sua aplicação.
+</Callout>
+
+## A melhor otimização para produção
+
+A imagem Alpine é bastante boa e funciona bem, mas pode começar a causar alguns problemas por causa de como o DNS dela é configurado. Leia este post para mais informações: [Problemas de DNS no Alpine Linux](https://martinheinz.dev/blog/92), de Martin Heinz.
+
+De preferência, use a imagem debian-slim, que é uma versão mínima do Debian, não tem esses problemas e ainda tem a base sólida como rocha do Debian.
+
+```dockerfile
+# Stage 1: Install dependencies
+FROM golang:1.24-bookworm AS deps
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+# Stage 2: Build the application
+FROM golang:1.24-bookworm AS builder
+
+WORKDIR /app
+
+COPY --from=deps /go/pkg /go/pkg
+COPY . .
+
+# Enable them if you need them
+# ENV CGO_ENABLED=0
+# ENV GOOS=linux
+
+RUN go build -ldflags="-w -s" -o main .
+
+# Final stage: Run the application
+FROM debian:bookworm-slim
+
+WORKDIR /app
+
+# Create a non-root user and group
+RUN groupadd -r appuser && useradd -r -g appuser appuser
+
+# Copy the built application
+COPY --from=builder /app/main .
+
+# Change ownership of the application binary
+RUN chown appuser:appuser /app/main
+
+# Switch to the non-root user
+USER appuser
+
+CMD ["./main"]
+```
+
+<Picture
+  src={DebianBuild}
+  alt="Build Debian"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Com a imagem debian-slim, ficamos com uma imagem de 131 MB, o que não é muito, e é super estável. Sempre prefira estabilidade ao menor tamanho.
+
+### Ainda quer usar Alpine?
+
+Se você ainda quiser usar Alpine, atualize o estágio final do Dockerfile para isto
+
+```dockerfile
+# Final stage: Run the application
+FROM alpine:latest
+
+WORKDIR /app
+
+# Create a non-root user and group
+RUN addgroup -S appuser && adduser -S appuser -G appuser
+
+# Copy the built application
+COPY --from=builder /app/main .
+
+# Change ownership of the application binary
+RUN chown appuser:appuser /app/main
+
+# Switch to the non-root user
+USER appuser
+
+CMD ["./main"]
+```
+
+### Usando GitHub Actions?
+
+Caso você esteja usando o GitHub Actions, faça o build do binário Go lá, para aproveitar o cache existente com a action setup-go.
+
+```yaml
+name: Run CICD
+
+on:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build
+        run: go build -ldflags="-w -s" -o main
+      - name: Build Docker Image
+        run: |
+          docker build -t golang-app .
+```
+
+e deixe seu Dockerfile só com o estágio final; em vez de copiar o binário do estágio de builder, copiamos o binário compilado do cache do GitHub Actions.
+
+```dockerfile
+# Final stage: Run the application
+FROM debian:bookworm-slim
+
+WORKDIR /app
+
+# Create a non-root user and group
+RUN groupadd -r appuser && useradd -r -g appuser appuser
+
+# Copy the built application
+COPY ./main /app/main
+
+# Change ownership of the application binary
+RUN chown appuser:appuser /app/main
+
+# Switch to the non-root user
+USER appuser
+CMD ["/main"]
+```
+
+## Conclusão
+
+A imagem final fica menor, mais rápida de puxar, e não embarca mais a toolchain do Go.
+Fixe as imagens base, mantenha as camadas de dependências cacheáveis e rode o binário como um usuário não root.
+
+<Callout type="info">
+  Reavalie a imagem sempre que a versão do Go, a imagem base ou o alvo de
+  deploy mudarem. A menor imagem não é automaticamente a melhor se ela
+  descartar certificados, dados de fuso horário ou suporte a debugging de
+  que o seu serviço precisa.
+</Callout>
+
+<Callout type="warning">
+  **_Nunca adicione segredos ou informações sensíveis diretamente no
+  Dockerfile. Use variáveis de ambiente ou Docker secrets para informações
+  sensíveis._**
+</Callout>

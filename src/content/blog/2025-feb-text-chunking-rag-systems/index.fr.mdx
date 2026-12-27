@@ -1,0 +1,361 @@
+---
+title: "Le chunking de texte pour les systèmes RAG : comment faire en sorte que l'IA comprenne mieux les documents"
+seoTitle: "Le chunking de texte pour les systèmes RAG : un guide pratique"
+description: "Comment découper le texte pour les systèmes RAG : des découpes par caractères au chunking adaptatif, et quelles stratégies améliorent la précision de la récupération."
+date: "2025-02-03"
+oldPath: "06-rag-chunking"
+tags:
+  - "rag"
+  - "chunking"
+  - "text-chunking"
+  - "rag-chunking"
+  - "rag-chunking-strategies"
+  - "rag-chunking-techniques"
+  - "rag-chunking-methods"
+  - "rag-chunking-algorithms"
+  - "rag-chunking-techniques"
+  - "retrieval-augmented-generation"
+  - "rag"
+  - "text-chunking"
+  - "chunking-strategies"
+  - "ai-document-processing"
+  - "semantic-chunking"
+  - "nlp"
+  - "machine-learning"
+  - "context-preservation"
+  - "document-segmentation"
+  - "text-preprocessing"
+  - "information-retrieval"
+  - "ai-knowledge-management"
+  - "vector-search"
+  - "embedding-models"
+  - "llm-optimization"
+  - "data-processing"
+  - "semantic-search"
+  - "knowledge-graphs"
+  - "ai-research"
+faqs:
+  - question: "Qu'est-ce que le « chunking » dans le RAG ?"
+    answer: "Le chunking, c'est la manière de découper les documents sources en morceaux plus petits avant l'embedding et la récupération. De meilleurs morceaux améliorent la pertinence de la récupération et réduisent les hallucinations."
+  - question: "Quelle taille doivent faire mes chunks ?"
+    answer: "Il n'y a pas de taille universelle. Commencez par quelque chose qui tient confortablement dans le contexte de votre modèle (prompt + contexte récupéré inclus), puis ajustez en vous basant sur la précision de la récupération et la qualité des réponses en aval."
+  - question: "Faut-il découper par tokens, par caractères ou par structure ?"
+    answer: "Privilégiez la structure quand c'est possible (titres, paragraphes, sections). La découpe par tokens/caractères est un point de départ, mais la découpe sensible à la structure préserve généralement mieux le sens."
+  - question: "Faut-il un chevauchement entre les chunks ?"
+    answer: "Souvent oui. Un léger chevauchement peut préserver le contexte au-delà des frontières, mais trop de chevauchement augmente la taille de l'index et peut introduire de la redondance dans la récupération."
+  - question: "Comment évaluer une stratégie de chunking ?"
+    answer: "Utilisez un ensemble fixe de questions et mesurez les métriques de récupération (comme recall@k) plus la qualité qualitative des réponses. Traitez le chunking comme une expérience : changez une variable à la fois."
+ogImage: "/images/6-rag-chunking-strategies/rag_strategies_og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+import { LevelRows } from "@/components/paper/LevelRows";
+import { TextChunks } from "@/components/paper/TextChunks";
+
+## Le chunking de texte pour les systèmes RAG : comment faire en sorte que l'IA comprenne mieux les documents
+
+Imaginez lire un livre par un trou de serrure. Vous n'attraperiez que des bribes, jamais l'histoire complète. C'est exactement ce qui se passe quand l'IA découpe le texte en chunks de la mauvaise façon. Dans les systèmes de génération augmentée par récupération (RAG), la manière dont vous divisez les documents peut faire ou défaire la qualité de vos résultats. Voyons quelques approches pratiques pour donner à l'IA la vue la plus claire et la plus utile de vos données.
+
+### Mon expérience du chunking
+
+Il n'y a pas si longtemps, j'ai dû construire un système RAG de zéro. Je savais **tout juste** ce qu'étaient les embeddings, juste assez pour réaliser qu'il me fallait un meilleur chunking. Alors, j'ai creusé à fond — lecture d'articles de recherche, visionnage de décryptages YouTube, apprentissage auprès d'experts. Plus j'apprenais, plus je réalisais à quel point un chunking correct fait une différence **énorme**.
+
+Voici ce que j'en ai retenu.
+
+### Pourquoi le chunking compte
+
+Un système RAG fonctionne en deux grandes étapes :
+
+- **Phase d'apprentissage** – Découper un document en morceaux structurés et porteurs de sens, que l'on peut stocker.
+- **Phase de réponse** – Extraire les bons chunks pour générer des réponses **précises et pertinentes**.
+
+Quand le chunking tourne mal, vous obtenez :
+
+- **Des idées hachées, déconnectées** (« J'adore le traitement du lan...gage naturel ? »)
+- **Des réponses confuses** qui mêlent des informations sans rapport
+- **Des réponses plus lentes** à cause de données en trop, inutiles
+
+Mais quand c'est bien fait :
+
+- **Les idées restent intactes**, si bien que l'IA obtient le contexte complet
+- **La recherche est plus rapide et plus précise**
+- **Les réponses ont enfin du sens**
+
+Le chunking n'est pas un simple détail — c'est un **game-changer** pour tout système RAG. Dans la suite, voyons **comment bien le faire**.
+
+## **5 façons de découper le texte — du simple au sophistiqué**
+
+<Callout type="default">
+  Pas besoin d'utiliser langchain : ce sont des stratégies très basiques, que
+  vous pouvez coder vous-même.
+</Callout>
+
+### 1. **Découpe à l'emporte-pièce (limites de caractères)**
+
+> Idéal pour les prototypes rapides. Tranche le texte tous les X caractères, comme on coupe du pain. Rapide mais brouillon.
+
+```python
+from langchain.text_splitter import CharacterTextSplitter
+
+article_content = "Effective text segmentation acts as a cognitive aid for language models."
+
+chopper = CharacterTextSplitter(chunk_size=25, chunk_overlap=8)
+document_slices = chopper.split_text(article_content)
+
+print("Cookie-cutter slices:", document_slices)
+```
+
+```
+Output:
+['Effective text segmen', 'egmenation acts as a', 's a cognitive aid for', 'r language models.']
+```
+
+**Attention à :** des termes découpés comme « segmen|tation » qui perdent leur sens.
+
+<TextChunks
+  title="Cookie-cutter: a cut every fixed number of characters"
+  description="One sentence cut into four chunks of a fixed size, with a small overlap. The first cut is in the middle of the word segmentation."
+  lines={["Effective text segmentation acts as a cognitive aid for language models."]}
+  chunks={[
+    { line: 0, from: 0, to: 21, mark: "lilac" },
+    { line: 0, from: 16, to: 37, mark: "blue" },
+    { line: 0, from: 34, to: 55, mark: "amber" },
+    { line: 0, from: 54, to: 72, mark: "sage" },
+  ]}
+  note={{ text: "cut inside a word", line: 0, at: 21 }}
+/>
+
+---
+
+### 2. **Découpe aux ruptures naturelles (paragraphes et phrases)**
+
+> Parfait pour les articles et les rapports. Respecte la structure existante, comme les paragraphes et la ponctuation.
+
+```python
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+
+research_paper = """
+Modern NLP requires careful data preparation.
+Transformer models like BERT need clean input.
+Proper chunking improves model performance significantly.
+"""
+
+smart_splitter = RecursiveCharacterTextSplitter(chunk_size=150, chunk_overlap=25)
+logical_chunks = smart_splitter.split_text(research_paper)
+
+print("Natural-break chunks:", logical_chunks)
+```
+
+```
+Output:
+['Modern NLP requires careful data preparation.',
+'Transformer models like BERT need clean input.',
+'Proper chunking improves model performance significantly.']
+```
+
+<TextChunks
+  title="Natural breaks: a cut at each sentence end"
+  description="Three sentences. Each sentence is one chunk."
+  lines={[
+    "Modern NLP requires careful data preparation.",
+    "Transformer models like BERT need clean input.",
+    "Proper chunking improves model performance significantly.",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 45, mark: "lilac" },
+    { line: 1, from: 0, to: 46, mark: "blue" },
+    { line: 2, from: 0, to: 57, mark: "amber" },
+  ]}
+  note={{ text: "each chunk is a full sentence", line: 2, at: 57 }}
+/>
+---
+
+### 3. **Découpe sensible à la structure (pour la doc technique)**
+
+> Idéal pour le code, le markdown ou le HTML. Utilise le formatage du document comme frontières de chunks.
+
+```python
+from langchain.text_splitter import MarkdownTextSplitter
+
+technical_guide = """
+## API Documentation
+### Authentication
+- Use OAuth2.0 tokens
+- Token expires every 3600 seconds
+
+### Rate Limits
+- 100 requests/minute
+- Exponential backoff recommended
+"""
+
+doc_splitter = MarkdownTextSplitter(chunk_size=200)
+section_chunks = doc_splitter.split_text(technical_guide)
+
+print("Structured chunks:", section_chunks)
+```
+
+```
+Output:
+['## API Documentation\n\n### Authentication',
+'- Use OAuth2.0 tokens\n- Token expires every 3600 seconds',
+'### Rate Limits\n- 100 requests/minute\n- Exponential backoff recommended']
+```
+
+<TextChunks
+  title="Structure-aware: a cut at each section"
+  description="A Markdown document cut into three chunks: the two headings at the top, the list under Authentication, and the Rate Limits section with its list."
+  lines={[
+    "## API Documentation",
+    "### Authentication",
+    "- Use OAuth2.0 tokens",
+    "- Token expires every 3600 seconds",
+    "### Rate Limits",
+    "- 100 requests/minute",
+    "- Exponential backoff recommended",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 20, mark: "lilac" },
+    { line: 1, from: 0, to: 18, mark: "lilac" },
+    { line: 2, from: 0, to: 21, mark: "blue" },
+    { line: 3, from: 0, to: 34, mark: "blue" },
+    { line: 4, from: 0, to: 15, mark: "amber" },
+    { line: 5, from: 0, to: 21, mark: "amber" },
+    { line: 6, from: 0, to: 33, mark: "amber" },
+  ]}
+  note={{ text: "a heading stays with its list", line: 6, at: 33 }}
+/>
+---
+
+### 4. **Chunking par le sens (groupement sémantique)**
+
+> Parfait pour les concepts complexes. Regroupe le texte par idées plutôt que par règles fixes.
+
+```python
+from langchain_experimental.text_splitter import SemanticChunker
+from langchain_openai.embeddings import OpenAIEmbeddings
+
+philosophy_text = """
+Knowledge representation challenges AI systems.
+Vector databases enable semantic similarity searches.
+Together they form modern information retrieval systems.
+"""
+
+meaning_splitter = SemanticChunker(OpenAIEmbeddings())
+idea_clusters = meaning_splitter.split_text(philosophy_text)
+
+print("Conceptual groups:", idea_clusters)
+```
+
+```
+Output:
+['Knowledge representation challenges AI systems.',
+'Vector databases enable semantic similarity searches.',
+'Together they form modern information retrieval systems.']
+```
+
+<TextChunks
+  title="Meaning-based: a cut where the idea changes"
+  description="Three sentences. Each one states a different idea, so each one is its own chunk."
+  lines={[
+    "Knowledge representation challenges AI systems.",
+    "Vector databases enable semantic similarity searches.",
+    "Together they form modern information retrieval systems.",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 47, mark: "lilac" },
+    { line: 1, from: 0, to: 53, mark: "blue" },
+    { line: 2, from: 0, to: 56, mark: "amber" },
+  ]}
+  note={{ text: "three ideas, three chunks", line: 2, at: 56 }}
+/>
+---
+
+### 5. **Chunking adaptatif (groupement assisté par IA)**
+
+> Pour les applications de pointe. Utilise des LLM pour organiser le contenu dynamiquement.
+
+<Callout type="warning">
+  Ceci est un exemple hypothétique. Et récupérez les blocs de contenu depuis le
+  chunker sémantique ci-dessus.
+</Callout>
+
+AdaptiveGrouper est un module avancé hypothétique. Vous devrez l'implémenter dans votre propre code. Utilisez des LLM pour générer le titre, le résumé et le type de groupe de chaque bloc de contenu.
+L'objectif sera que ces chunks fonctionnent bien séparément et ensemble. Comme les chunks du chunker sémantique et ceux, groupés et résumés, du grouper adaptatif.
+
+```python
+from custom_context_engine import AdaptiveGrouper  # Hypothetical advanced module
+
+content_blocks = [
+    "Neural networks require quality training data.",
+    "Embedding models convert text to numerical vectors.",
+    "These components power modern semantic search systems."
+]
+
+context_organizer = AdaptiveGrouper()
+for block in content_blocks:
+    context_organizer.analyze_content(block)
+
+smart_groups = context_organizer.generate_clusters()
+print("Adaptive clusters:", smart_groups)
+```
+
+```
+Output:
+[Document(content='Neural networks require quality training data. These components power modern semantic search systems.', metadata={'group_type': 'technical_concepts'}),
+ Document(content='Embedding models convert text to numerical vectors.', metadata={'group_type': 'implementation_details'})]
+```
+
+<TextChunks
+  title="Adaptive: the model groups blocks by type"
+  description="Three content blocks. The model puts the first and the third block in one group, technical concepts, and the second block in another group, implementation details."
+  lines={[
+    "Neural networks require quality training data.",
+    "Embedding models convert text to numerical vectors.",
+    "These components power modern semantic search systems.",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 46, mark: "lilac" },
+    { line: 1, from: 0, to: 51, mark: "amber" },
+    { line: 2, from: 0, to: 54, mark: "lilac" },
+  ]}
+  legend={[
+    { label: "technical_concepts", mark: "lilac" },
+    { label: "implementation_details", mark: "amber" },
+  ]}
+  note={{ text: "grouped with block 1", line: 2, at: 54 }}
+/>
+---
+
+## **Choisir votre stratégie de chunking**
+
+<LevelRows
+  title="The five strategies compared"
+  columns={[
+    { label: "Complexity", max: 4, mark: "blue" },
+    { label: "Context kept", max: 5, mark: "lilac" },
+    { label: "Cost", max: 4, mark: "amber" },
+  ]}
+  rows={[
+    { label: "Cookie-cutter", sub: "Quick prototypes", values: [1, 1, 1] },
+    { label: "Natural breaks", sub: "Articles and reports", values: [2, 4, 2] },
+    { label: "Structure-aware", sub: "Technical documentation", values: [2, 5, 2] },
+    { label: "Meaning-based", sub: "Research papers", values: [3, 5, 3] },
+    { label: "Adaptive", sub: "Enterprise knowledge systems", values: [4, 5, 4] },
+  ]}
+  caption="For adaptive chunking, use prompt caching to reduce the cost."
+/>
+
+**Astuce de pro :** commencez simple et montez en puissance. La plupart des applications s'en sortent très bien avec la découpe aux ruptures naturelles, tandis que la doc technique profite des approches sensibles à la structure. Gardez le chunking adaptatif pour les systèmes critiques.
+
+Retenez : la meilleure stratégie de chunking reflète la façon dont les humains traitent naturellement l'information — garder les idées liées ensemble tout en maintenant des morceaux de taille gérable. Testez différentes approches et surveillez comment elles affectent les performances de votre IA !
+
+<Callout type="default">
+  De nos jours, les LLM sont très bon marché, très rapides et ont une fenêtre
+  de contexte immense, à tel point qu'on peut presque y placer un document
+  entier d'un coup. Inutile donc de créer des petits petits chunks : essayez
+  de coupler le chunking sémantique, avec des chunks d'environ 10,000 tokens,
+  à l'AdaptiveGrouper.
+</Callout>
+
+> Cela dépend aussi de votre modèle d'embedding, et de nos jours, même les modèles que vous pouvez exécuter en local comme [BGE-m3](https://huggingface.co/BAAI/bge-m3), [nomic-embed-text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5), sont largement capables de traiter tout le document d'un coup. Ou utilisez l'API d'embedding gratuite de Gemini.

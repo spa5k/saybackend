@@ -1,0 +1,47 @@
+---
+title: "2026 年 1 月のチェンジログ"
+description: "SayBackend 2026 年 1 月のチェンジログ: テーマ管理、Mermaid 図のサポート、インフラ改善。"
+date: "2026-01-30"
+ogImage: "/images/2026-changelog-og.png"
+oldPath: "00-saybackend-changelog"
+tags:
+  - "changelog"
+  - "theme-management"
+  - "mermaid"
+  - "infrastructure"
+  - "cloudflare"
+  - "astro"
+  - "react"
+  - "solidjs"
+  - "typescript"
+  - "javascript"
+---
+
+import Callout from "@/components/mdx/Callout";
+
+---
+
+## テーマ管理の全面刷新 🎨
+
+- テーマ管理を一元化された `ThemeManager` コンポーネントと API にリファクタリング
+- すべてのコンポーネントとスタイルを、新しいテーマシステムを使うように更新
+- パフォーマンス向上のため、動的なダークモードの監視を Shiki の `fromShikiTheme` ユーティリティに置き換え
+
+## 新しい Mermaid 図コンポーネント 📊
+
+- インタラクティブな機能を備えた、新しい React ベースの Mermaid コンポーネントを導入
+- 図がモーダルビューでズームとパンに対応
+- より良い統合のため、以前の SolidJS 実装を React に置き換え
+
+## インフラの更新 🛠️
+
+- Cloudflare Worker アセット用の Wrangler の初期設定を追加
+- Cloudflare アダプターの設定で `platformProxy` を有効化
+- すべての設定でプロジェクト名を `saybackend` に更新
+- アセット管理を改善するため、`.assetsignore` ファイルを追加
+
+## その他の変更
+
+- rehype-mermaid の統合と関連する依存関係を削除
+- ImgBot による画像最適化の改善
+- ブログ移行のために PostgreSQL の strict モードを有効化

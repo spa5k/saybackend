@@ -1,0 +1,319 @@
+---
+title: "Cómo usamos IA para hacer happycontext hasta 77× más rápido sin romper su API"
+seoTitle: "Hacer happycontext 77× más rápido en Go con IA"
+description: "Cómo usamos IA, profiling, tests adversariales y benchmarks de Go repetibles para reducir el trabajo de la ruta caliente y hacer que las escrituras de logs filtradas sean hasta 77x más rápidas."
+date: "2026-08-27"
+slug: "happycontext-go-performance"
+ogImage: "/images/happycontext-performance-og.png"
+tags:
+  - "golang"
+  - "performance"
+  - "benchmarking"
+  - "profiling"
+  - "logging"
+  - "observability"
+  - "wide-events"
+  - "slog"
+  - "zap"
+  - "zerolog"
+  - "concurrency"
+  - "optimization"
+faqs:
+  - question: "¿El trabajo de rendimiento en happycontext cambió su API pública?"
+    answer: "No. La versión 0.4.0 mantiene la API pública, los nombres de campos, los tipos de valores, el aislamiento de la configuración, el comportamiento de muestreo y las integraciones de loggers compatibles con la versión anterior."
+  - question: "¿Qué produjo las mayores aceleraciones?"
+    answer: "Las mayores ganancias vinieron de omitir trabajo. Los adaptadores de logger ahora comprueban si una escritura será filtrada antes de convertir los campos, la finalización de operaciones ya no escanea todas las políticas, y los eventos descartados por el muestreo se eliminan antes de clonar sus campos."
+  - question: "¿Por qué happycontext reemplazó su estado atómico de muestreo con math/rand/v2?"
+    answer: "El estado atómico compartido se convirtió en un punto de contención bajo carga paralela. math/rand/v2 hizo el muestreador paralelo más de 30 veces más rápido, con una pequeña ralentización aceptada en el microbenchmark serie."
+  - question: "¿Cómo puedo reproducir los benchmarks de happycontext?"
+    answer: "Clona el repositorio y ejecuta los benchmarks centralizados desde el módulo benches. El repositorio incluye comprobaciones de núcleo, adaptadores, router, estrés, asignaciones y carreras."
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { BeforeAfterBars } from "@/components/paper/BeforeAfterBars";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { ShareBars } from "@/components/paper/ShareBars";
+
+[`happycontext`](https://github.com/happytoolin/happycontext) construye un evento ancho durante una petición y lo escribe cuando la petición termina. Eso hace que los logs de producción sean más fáciles de consultar, pero también pone el ciclo de vida del evento en la ruta de cada petición.
+
+Para la versión 0.4.0, perfilamos esa ruta y enviamos dos cambios de rendimiento apilados: [PR 18](https://github.com/happytoolin/happycontext/pull/18) eliminó asignaciones evitables y, después, [PR 19](https://github.com/happytoolin/happycontext/pull/19) dejó de hacer trabajo que el resultado no necesitaba.
+
+La API pública no cambió.
+
+## Uso típico de happycontext
+
+La [guía original de wide-logging de happycontext](/blog/happycontext-wide-logging-golang/) cubre la configuración completa, las integraciones y el modelo de muestreo. Un servicio `net/http` típico conecta un logger existente, envuelve el router y añade campos de negocio durante la petición:
+
+```go
+logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+
+mw := stdhc.Middleware(hc.Config{
+	Sink:         slogadapter.New(logger),
+	SamplingRate: 1.0,
+	Message:      "request_completed",
+})
+
+mux := http.NewServeMux()
+mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+	hc.Add(r.Context(), "user_id", "u_8472", "feature", "checkout")
+
+	if err := processOrder(r.Context()); err != nil {
+		hc.Error(r.Context(), err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+})
+
+_ = http.ListenAndServe(":8080", mw(mux))
+```
+
+El middleware emite un único evento estructurado final. El adaptador de `slog` mostrado aquí puede reemplazarse por el adaptador existente de `zap` o `zerolog`.
+
+## Cómo usamos la IA
+
+Usamos un agente de programación con IA para convertir los resultados del profiling en un plan priorizado, inspeccionar los callers afectados, implementar dos pull requests apilados y crear tests adversariales. También ejecutó benchmarks de antes y después en worktrees de Git separados, repitió comprobaciones de carreras y de compatibilidad, y cuestionó las afirmaciones destacadas cuando los tiempos cambiaban entre versiones de Go.
+
+La IA fue un colaborador, no la fuente de la verdad. Las mediciones decidieron qué se enviaba. Rechazamos una vía rápida para el estado HTTP que ahorraba unos 0.33 ns y un umbral de muestreo personalizado que mejoraba la nueva ruta en menos del 3%. Una última pasada de simplificación asistida por IA también eliminó 73 líneas de producción que se habían vuelto redundantes con los cambios apilados.
+
+CodeRabbit aportó una segunda revisión con IA. Contrastamos cada hallazgo con el código y los resultados de los benchmarks en lugar de aceptarlo automáticamente.
+
+<Callout type="info">
+  El resultado principal no fue un algoritmo ingenioso, sino una serie de
+  pequeños recortes: menos conversiones de interfaz, sin escaneos repetidos
+  de políticas, sin conversión de campos para las escrituras de logs
+  filtradas, sin clonación antes de descartar por muestreo y sin estado
+  atómico compartido de números aleatorios.
+</Callout>
+
+## Empezar por el profiling, no por las suposiciones
+
+Los primeros profiles de CPU y de asignaciones apuntaban a costes ordinarios de Go:
+
+- Los valores almacenados en `map[string]any` se encapsulaban en interfaces.
+- El adaptador de `slog` convertía los atributos a `[]any`.
+- La finalización de operaciones normalizaba y clonaba de nuevo los mapas de configuración.
+- La selección de políticas escaneaba cada dominio configurado.
+- El muestreo usaba un único estado atómico compartido entre goroutines.
+- Los adaptadores de logger convertían los campos antes de saber si el logger filtraría el evento.
+
+Los resultados del profiling también mostraron dónde **no** trabajar. Los resultados del benchmark de Fiber estaban dominados por el harness de `App.Test` y `fasthttp`. Un switch propuesto para el estado HTTP ahorraba unos 0.33 ns. Ninguno de los dos era un objetivo de optimización útil.
+
+Esta distinción importaba. Un microbenchmark puede hacer que casi cualquier rama parezca importante. El profiling nos dijo qué costes se repetían a lo largo de ciclos de vida reales de peticiones.
+
+## Primera ola: eliminar asignaciones de la ruta caliente
+
+El primer cambio se centró en las asignaciones del ciclo de vida del núcleo, del middleware y de los adaptadores de logger.
+
+### Dar a `slog` el tipo que ya espera
+
+El adaptador construía un `[]any` con valores de `slog.Attr` y llamaba a la API de logging variádica. Cada atributo se encapsulaba en una interfaz.
+
+Cambiamos a `Logger.LogAttrs` y reutilizamos un buffer acotado de `[]slog.Attr`. El handler sigue recibiendo valores normales de `slog.Attr`, pero el adaptador ya no encapsula cada uno en `any`.
+
+<BeforeAfterBars
+  title="slog writes"
+  unit="ns/op"
+  data={[
+    { label: "Small write", before: 1079, after: 628 },
+    { label: "Medium write", before: 2153, after: 1246 },
+  ]}
+  caption="Allocations: 7 → 1 for the small write, 18 → 1 for the medium write. Bytes: 336 → 48 and 1,297 → 480."
+/>
+
+Los recuentos de asignaciones se reprodujeron exactamente en ejecuciones de revisión posteriores. Los tiempos variaban con la versión de Go y el estado de la máquina, así que el resultado duradero importante es el trabajo de asignación eliminado.
+
+El pool tiene un límite de tamaño. Un único evento inusualmente grande no puede dejar un array de soporte grande en el pool para siempre.
+
+### Mantener la configuración pública aislada
+
+`NormalizeConfig` devuelve históricamente una configuración que no comparte mapas mutables ni punteros de tasa con su llamador. No podíamos eliminar esas copias de la función pública sin cambiar el comportamiento.
+
+La ruta de la petición era distinta. El middleware ya había normalizado su configuración, pero la finalización de operaciones seguía repitiendo validación y clonación.
+
+Añadimos una vía rápida interna de solo lectura que reutiliza los mapas ya válidos. La función pública sigue haciendo copias aisladas.
+
+<ShareBars
+  title="Operation finish with policies"
+  rows={[
+    { label: "Time", before: 881, after: 597, unit: "ns" },
+    { label: "Allocations", before: 17, after: 9 },
+    { label: "Bytes", before: 2352, after: 976, unit: "B" },
+  ]}
+/>
+
+Un test adversarial cazó una versión temprana que compartía los mapas del llamador a través de la API pública. Esa versión nunca se envió.
+
+### Reutilizar valores de interfaz fijos
+
+Muchos valores del ciclo de vida se repiten en cada petición: dominios de operación, resultados, métodos HTTP comunes y códigos de estado comunes. Convertir la misma cadena o entero fijo a `any` para cada evento creaba asignaciones pequeñas pero frecuentes.
+
+La ruta optimizada reutiliza valores pre-encapsulados para las constantes conocidas y recurre a una conversión normal para los valores dinámicos. Los tests confirman que los consumidores siguen viendo valores `string` e `int` normales mediante aserciones de tipo, comprobaciones de igualdad, formateo y salida JSON.
+
+Esta primera ola también añadió comprobaciones de estrés para registros de `slog` retenidos, panics de handlers, reutilización concurrente de buffers, configuración normalizada compartida, distribución de muestreo y estabilidad del heap.
+
+## Segunda ola: hacer menos trabajo
+
+Tras la pasada de asignaciones, los siguientes profiling mostraron un tema más simple: varias rutas calientes seguían calculando valores que se descartaban.
+
+### Seleccionar una política en lugar de escanear todas
+
+La finalización de operaciones normalizaba antes el mapa completo de políticas antes de seleccionar un dominio. Eso hacía que el coste por petición creciera con el número de políticas configuradas.
+
+La nueva ruta normaliza el dominio solicitado y realiza una única búsqueda en el mapa. Mantiene las mismas reglas de alias y de valores inválidos.
+
+<BeforeAfterBars
+  title="Policy lookup"
+  unit="ns/op"
+  data={[
+    { label: "1 policy", before: 407, after: 376 },
+    { label: "16 policies", before: 591, after: 387 },
+    { label: "128 policies", before: 1842, after: 395 },
+  ]}
+  notes={{ "128 policies": "flat now" }}
+  caption="7% faster with 1 policy, 34% with 16 policies, and 79% with 128 policies."
+/>
+
+Lo importante es la forma del resultado. La finalización es ahora efectivamente de tiempo constante a medida que crece el mapa de políticas.
+
+### Reservar los campos que la finalización siempre añade
+
+Cada operación terminada añade tres campos conocidos. Reservar esa capacidad antes de las escrituras evitó un crecimiento del mapa en el ciclo de vida representativo.
+
+El ciclo de vida completo pasó de 651 ns a 538 ns, de 1,936 B a 1,648 B, y de 15 asignaciones a 14 en la comparación de siete muestras.
+
+### Muestrear antes de clonar
+
+El muestreo integrado solo necesita una pequeña instantánea. La ruta antigua clonaba el evento completo antes de decidir descartarlo.
+
+El nuevo orden es:
+
+1. Leer los campos necesarios para el muestreo.
+2. Aplicar el muestreo integrado.
+3. Devolver inmediatamente cuando el evento se descarta.
+4. Clonar los campos solo para los eventos que continúan hacia un muestreador personalizado o un sink.
+
+Para un evento descartado de ocho campos, esto redujo el resultado de 636 ns, 1,904 B y 13 asignaciones a 551 ns, 1,240 B y 9 asignaciones.
+
+Los muestreadores personalizados siguen recibiendo la misma instantánea previa al callback. Los eventos descartados siguen conservando sus campos de finalización.
+
+### Eliminar la contención del muestreador
+
+El muestreador por tasa usaba un estado pseudoaleatorio atómico compartido. Era barato en una goroutine, pero cada petición concurrente contendía por la misma línea de caché.
+
+Reemplazarlo por la fuente de `math/rand/v2` de la biblioteca estándar cambió el equilibrio:
+
+<BeforeAfterBars
+  title="Sampler"
+  unit="ns/op"
+  data={[
+    { label: "Parallel", before: 42, after: 1.3 },
+    { label: "Serial", before: 3.12, after: 6.66 },
+  ]}
+  notes={{ Serial: "slower:\naccepted" }}
+  caption="Parallel: more than 30× faster. Serial: about 2.1× slower."
+/>
+
+Aceptamos la regresión del microbenchmark serie porque el middleware de peticiones es concurrente y el estado atómico compartido era el límite de escalado. Una alternativa con umbral entero mejoraba la nueva ruta en menos del 3%, así que rechazamos el código adicional.
+
+### Comprobar el logger antes de convertir los campos
+
+Los adaptadores convertían cada campo del evento antes de preguntarse si el logger escribiría ese nivel.
+
+Las nuevas rutas usan la comprobación temprana nativa del logger:
+
+- `slog` comprueba `Enabled`.
+- `zap` usa `Check`.
+- `zerolog` comprueba el nivel del evento antes de la conversión de campos.
+
+Esto produjo las mayores ratios destacadas, porque una escritura filtrada ahora retorna casi de inmediato.
+
+Una escritura de log filtrada es una llamada que el logger ignora porque su nivel está por debajo del mínimo configurado. Por ejemplo, un logger configurado en `Info` ignora un evento `Debug`.
+
+<BeforeAfterBars
+  bleed
+  title="Filtered log writes, medium event"
+  unit="ns/op"
+  data={[
+    { label: "slog", before: 163, after: 3.39 },
+    { label: "zap", before: 354, after: 24.3 },
+    { label: "zerolog", before: 237, after: 3.07 },
+  ]}
+  notes={{ zerolog: "the headline\nnumber" }}
+  caption="The zerolog path uses 0 B and 0 allocations. A zerolog Warn write that is not filtered went from 271 ns to 157 ns, 42% faster."
+  card={{
+    title: "Most of the gain is skipped work",
+    body: "Adapters check the filter before they convert fields.",
+  }}
+/>
+
+El trabajo en `zerolog` también corrigió un problema de corrección. El adaptador creaba un evento Info sin usar antes de crear el evento real. Ese evento extra consumía una decisión de muestreo. Eliminarlo mejoró la velocidad y restauró una decisión por evento emitido.
+
+<NumberBand value="77×" note="most of the gain is skipped work">
+  Una escritura de log filtrada ahora retorna casi de inmediato.
+</NumberBand>
+
+## A qué nos negamos a optimizar
+
+Una pasada de rendimiento útil termina con ideas rechazadas, no solo con código fusionado.
+
+- No añadimos una abstracción de configuración preparada. La vía rápida interna de búsqueda resolvió el problema medido.
+- Rechazamos el switch de estado HTTP porque ahorraba unos 0.33 ns y añadía otra rama.
+- Rechazamos el código de adaptadores generado entre módulos. Los módulos usan versiones de dependencias distintas, y la generación añadiría trabajo de mantenimiento.
+- Rechazamos un umbral de muestreo entero personalizado porque mejoraba el nuevo muestreador en menos del 3%.
+- No cambiamos la regla de resultado de éxito explícito con error. Ese es un cambio de comportamiento reservado para la versión 1.
+
+<Callout type="warning">
+  Los porcentajes de los dos pull requests no deben sumarse. Usan líneas base
+  distintas y algunas ganancias se solapan. Cada tabla anterior conserva su
+  frontera de comparación original.
+</Callout>
+
+## Demostrar que más rápido sigue significando correcto
+
+El riesgo en este trabajo no era un error del compilador. Era un cambio de comportamiento sutil causado por mapas compartidos, slices de pool, el orden de muestreo o semánticas específicas del logger.
+
+La verificación final incluyó:
+
+- Tests y `go vet` en todos los módulos en su versión mínima declarada de Go.
+- Ejecuciones con el detector de carreras en los módulos cambiados y en la pila completa.
+- Staticcheck y golangci-lint sin problemas reportados.
+- Dos millones de ciclos de vida de operaciones seguidos de una comprobación de retención en el heap.
+- Llamadas mixtas concurrentes a la API desde 32 goroutines.
+- Comprobaciones de contención del muestreador a tasas del 1%, 50% y 99% con varios valores de `GOMAXPROCS`.
+- Tests de adaptadores repetidos bajo el detector de carreras.
+- 160,000 escrituras paralelas de `slog` retenidas sin clonar para detectar aliasing de slices de pool.
+- Tests de equivalencia de configuración deterministas y aleatorizados para alias, niveles inválidos, NaN, infinitos y cero con signo.
+
+El código de los benchmarks ahora vive en un único módulo `benches` en lugar de copiarse entre adaptadores e integraciones. Una reproducción básica empieza con:
+
+```bash
+cd benches
+
+go test -run '^$' -bench '^BenchmarkAdapter' -benchmem -count=5
+go test -run '^$' -bench '^BenchmarkRouter' -benchmem -count=3
+go test -run '^$' -bench '^Benchmark' -benchmem
+```
+
+Para obtener números fiables de antes y después, conviene usar worktrees de Git separados, la misma versión de Go, la misma máquina, varias muestras y `benchstat`. Los recuentos de asignaciones fueron más estables que las pequeñas diferencias de tiempo durante este trabajo.
+
+## La lección general
+
+La operación más rápida suele ser aquella cuya innecesidad se puede demostrar.
+
+Las mejores ganancias de esta pasada vinieron de cambiar el orden del trabajo:
+
+- Comprobar el nivel de log antes de la conversión de campos.
+- Decidir si se muestrea antes de clonar.
+- Seleccionar una política antes de la normalización.
+- Reutilizar la configuración solo dentro de una frontera de solo lectura.
+- Usar la biblioteca estándar en lugar de mantener un estado aleatorio compartido propio.
+
+Eso hizo `happycontext` más rápido bajo carga de peticiones concurrentes manteniendo intacto el contrato público.
+
+<GitHubRepoCard
+  repo="happytoolin/happycontext"
+  title="happytoolin/happycontext"
+/>

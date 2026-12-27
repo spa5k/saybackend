@@ -35,6 +35,10 @@ implementation-home-1440x1024.png
 .specstory/
 uuidv7-postgres-benchmark
 
-# synced Outrank articles (scripts/sync-outrank.mjs)
-src/data/outrank/
+# synced Outrank articles (scripts/sync-outrank.mjs) — the last synced
+# snapshot is committed so preview/PR builds without OUTRANK_API_KEY can
+# still render /guides instead of failing
+src/data/outrank/*
+!src/data/outrank/articles.json
 
+.tmp-research/

@@ -1,0 +1,377 @@
+---
+title: "Prompt caching en agentes de código: cómo funciona el prompt caching en los distintos harnesses."
+seoTitle: "Cómo funciona el prompt caching en los harnesses de agentes de código"
+ogImage: "/images/prompt-caching-og.png"
+description: "Los agentes de código reenvían el contexto completo en cada turno y los proveedores cachean por coincidencia exacta de prefijo. Vea cómo construye ese prefijo cada harness y por qué la economía difiere."
+date: "2026-10-14"
+slug: "prompt-caching-agent-harnesses"
+draft: false
+tags:
+  - "llm-inference"
+  - "prompt-caching"
+  - "claude-code"
+  - "codex"
+  - "opencode"
+  - "ai-coding"
+faqs:
+  - question: "¿Por qué cambiar de modelo hace que un turno sea lento?"
+    answer: "Cada modelo tiene su propia caché. El prompt idéntico es un prefijo nuevo para el otro modelo, así que la solicitud entera se recalcula."
+  - question: "¿Editar CLAUDE.md a mitad de sesión surte efecto de inmediato?"
+    answer: "En Claude Code, el contexto del proyecto se lee al inicio de la sesión, así que las ediciones a mitad de sesión esperan a una sesión nueva o a un límite de compactación."
+  - question: "¿Qué harness cachea mejor?"
+    answer: "La caché vive en el proveedor en todos los casos. La diferencia está en cuánto mantiene cada harness estable el prefijo. Claude Code documenta la lista de invalidaciones, pi y opencode v2 reconstruyen un prefijo más corto al compactar, y el resto se apoyan en los valores por defecto del proveedor, de modo que la forma de la sesión decide la tasa de aciertos."
+---
+
+import "katex/dist/katex.min.css";
+import PrefixCacheStructure from "@/components/mdx/PrefixCacheStructure";
+import PrefixCacheWorkflow from "@/components/mdx/PrefixCacheWorkflow";
+import { BlockRows } from "@/components/paper/BlockRows";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { Chain } from "@/components/paper/Chain";
+import { LineFigure } from "@/components/paper/LineFigure";
+
+Hay turnos rápidos y baratos. Hay turnos lentos sin motivo aparente. Mismo modelo, mismo repositorio, misma sesión. La diferencia casi nunca es el modelo: es si el inicio de la solicitud sigue coincidiendo con lo que el proveedor procesó hace poco.
+
+Ese inicio es el prefijo. En las cargas de trabajo de agentes, es la parte que merece el esfuerzo de ingeniería.
+
+## El prefijo es la clave de la caché
+
+El modelo no recuerda la sesión. En cada turno, el harness reenvía el contexto completo: el system prompt, el contexto del proyecto, todos los mensajes y resultados de herramientas anteriores, más el mensaje nuevo. Por eso, la mayor parte de cada solicitud es idéntica a la anterior.
+
+El proveedor evita reprocesar esa parte idéntica comparando el inicio de la solicitud con contenido que procesó recientemente. Solo lo que cambió tras la coincidencia se recalcula. La parte cacheada se factura a una tarifa más baja.
+
+La coincidencia es exacta. Un cambio en cualquier punto del prefijo recalcula todo lo que viene después. No existe caché por archivo ni por segmento. Esa es la restricción dentro de la que tiene que trabajar cualquier harness.
+
+<BlockRows
+  bleed
+  title="Tres turnos de una sesión"
+  description="Tres turnos de una sesión. El turno 1 escribe en la caché el system prompt, el contexto del proyecto y el mensaje 1. El turno 2 lee esos tres elementos de la caché y escribe el mensaje 2. En el turno 3 el contexto del proyecto cambió, así que el system prompt se lee de la caché y todo lo que va después se calcula de nuevo."
+  rows={[
+    {
+      label: "Turno 1",
+      blocks: [
+        { text: "sistema", mark: "amber" },
+        { text: "proyecto", mark: "amber" },
+        { text: "mensaje 1", mark: "amber" },
+      ],
+    },
+    {
+      label: "Turno 2",
+      blocks: [
+        { text: "sistema", mark: "lilac" },
+        { text: "proyecto", mark: "lilac" },
+        { text: "mensaje 1", mark: "lilac" },
+        { text: "mensaje 2", mark: "amber" },
+      ],
+    },
+    {
+      label: "Turno 3",
+      blocks: [
+        { text: "sistema", mark: "lilac" },
+        { text: "proyecto, editado", mark: "rose" },
+        { text: "mensaje 1", mark: "rose" },
+        { text: "mensaje 2", mark: "rose" },
+        { text: "mensaje 3", mark: "rose" },
+      ],
+    },
+  ]}
+  legend={[
+    { label: "Leído de la caché", mark: "lilac" },
+    { label: "Escrito en la caché", mark: "amber" },
+    { label: "Calculado de nuevo", mark: "rose" },
+  ]}
+  notes={[{ row: 2, block: 1, side: "below", text: "una edición aquí: todo lo que va después se calcula de nuevo" }]}
+/>
+
+## Lo que el motor cachea realmente
+
+El mecanismo no es un modelo que recuerda. Es una caché de estado oculto. Durante la generación, un modelo autorregresivo hace dos tipos de trabajo muy distintos.
+
+El prefill lee el prompt entero de una vez y calcula el estado clave-valor de cada token que contiene. Es un trabajo intensivo en cómputo y paralelo. El decode genera después un token nuevo cada vez, leyendo el estado clave-valor construido durante el prefill. El decode está limitado por la memoria y es serial. En una solicitud larga, el prefill es una fracción pequeña de los tokens pero una fracción grande del cómputo.
+
+El estado clave-valor es lo que almacena la caché. No es el texto. Es el estado de atención que el modelo calculó para cada token del prefijo: las claves y los valores que lee cada paso de atención posterior. Cuando una solicitud nueva comparte un prefijo con una ya procesada, el motor reutiliza ese estado clave-valor almacenado en vez de recalcularlo, y empieza a decodificar desde la frontera compartida.
+
+vLLM lo implementa como automatic prefix caching. Cachea los bloques clave-valor de las solicitudes ya procesadas y reutiliza esos bloques cuando llega una solicitud nueva con el mismo prefijo. Una solicitud nueva que comparte prefijo se salta el recálculo de la parte compartida.
+
+<PrefixCacheStructure title="La estructura de datos de la caché de prefijos" caption="El pool de bloques contiene todos los bloques. La cola de bloques libres lleva la cuenta de los bloques que ninguna solicitud está usando. Cache blocks asocia un hash de bloque a un ID de bloque. Request blocks asocia una solicitud a los IDs de bloque que tiene asignados." />
+
+La coincidencia no es sobre el prompt entero. Es bloque a bloque. El motor divide el estado clave-valor en bloques de tamaño fijo. Cada bloque se identifica por un hash, y ese hash depende de los tokens del bloque más el hash del bloque padre que lo precede. Así, el tercer bloque no se identifica solo por sus propios tokens: se identifica por esos tokens junto con el hash de los dos primeros bloques.
+
+<BlockRows
+  title="Un token cambiado rompe la cadena"
+  description="Cuatro bloques cacheados, cada uno con un hash que incluye el hash del bloque anterior. Una solicitud nueva tiene los mismos tokens, salvo por un token en el bloque 1. El bloque 0 coincide. El bloque 1 no coincide, y los bloques 2 y 3 tampoco, porque su hash de padre cambió."
+  rows={[
+    {
+      label: "En la caché",
+      blocks: [
+        { text: "bloque 0", mark: "lilac", sub: "h0 = H(t0)" },
+        { text: "bloque 1", mark: "lilac", sub: "h1 = H(h0, t1)" },
+        { text: "bloque 2", mark: "lilac", sub: "h2 = H(h1, t2)" },
+        { text: "bloque 3", mark: "lilac", sub: "h3 = H(h2, t3)" },
+      ],
+    },
+    {
+      label: "Solicitud nueva",
+      blocks: [
+        { text: "mismos tokens", mark: "lilac", sub: "h0: acierto" },
+        { text: "1 token difiere", mark: "rose", sub: "hash nuevo: fallo" },
+        { text: "mismos tokens", mark: "rose", sub: "padre nuevo: fallo" },
+        { text: "mismos tokens", mark: "rose", sub: "padre nuevo: fallo" },
+      ],
+    },
+  ]}
+  notes={[{ row: 1, block: 2, side: "below", text: "mismos tokens, pero el hash del padre cambió" }]}
+/>
+
+<PrefixCacheWorkflow title="Cómo reutiliza el prefijo una solicitud nueva" caption="El planificador hashea el prompt de la solicitud, busca los bloques ya calculados, los toca para que no se expulsen y asigna la cola nueva." />
+
+Ese hash encadenado es lo que hace exacta la coincidencia de prefijos. Una solicitud coincide con una entrada existente de la caché solo cuando, bloque a bloque, sus hashes cuadran desde el principio. Un solo token cambiado altera ese bloque y toda la cadena de hashes de padres posterior, y la coincidencia se detiene ahí. El motor solo cachea bloques completos. Así que un prefijo que termina a mitad de un bloque no gana nada del bloque parcial, por mucho que comparta.
+
+El hash también lleva la clave de caché más allá del texto. El hash de bloque incluye entradas extra que hacen único el bloque, como un ID de adaptador LoRA, un hash de imagen multimodal o un cache salt. Un cache salt aísla una solicitud de otra en un entorno compartido o multi-inquilino, de modo que solo las solicitudes que usan el mismo salt pueden reutilizar los bloques cacheados. Es a la vez un límite de corrección y un límite de seguridad.
+
+El límite crítico es en qué fase ayuda. El prompt caching solo reduce la fase de prefill. No reduce la fase de decode. Así que da una ganancia grande cuando el prompt es largo y la respuesta corta, y casi no da nada cuando la respuesta es larga, porque la mayor parte del tiempo se va en generar tokens nuevos que nunca estuvieron en la caché. Por eso el caching es casi un almuerzo gratis en la práctica, pero no para cualquier forma de solicitud.
+
+Por eso la comparación entre harnesses no va del modelo. Todos los harnesses envían el mismo tipo de solicitud y consultan la misma caché. El harness decide cuán estable es el prefijo, y el motor decide si ese prefijo estable ya está en la caché para reutilizarlo.
+
+## La economía de la caché es el marcador
+
+El prompt caching rebaja la factura de tokens de entrada, no la de salida. En los dos grandes proveedores, una lectura de caché cuesta alrededor del 10% de la tarifa base de entrada. Una escritura en caché cuesta un poco más: 1.25x.
+
+Eso deja números contundentes. Escribir un prefijo una vez y leerlo una vez: unos 1.35x del costo de entrada ordinario, frente a 2x por procesar el mismo prefijo dos veces sin caché. En diez solicitudes, una escritura y nueve lecturas cuestan unos 2.15x, frente a 10x sin caché.
+
+<NumberBand value="2.15x" note="frente a 10x sin caché">
+  El costo de entrada de diez solicitudes sobre un prefijo cacheado.
+</NumberBand>
+
+Así que el harness que mantiene estable el prefijo no es un detalle decorativo. Es la diferencia entre una factura de entrada de 2x y una de 10x en una sesión larga. Por eso un harness puede puntuar mucho mejor que otro con el mismo modelo: no porque el modelo sea más rápido, sino porque una parte mayor de cada solicitud se sirve desde la caché.
+
+<LineFigure
+  title="Costo de entrada de un prefijo, como múltiplo de una lectura sin caché"
+  description="Costo de entrada frente al número de solicitudes sobre el mismo prefijo. El costo sin caché crece de 1x a 10x en diez solicitudes. El costo con caché parte de 1.25x y llega a 2.15x."
+  series={[
+    {
+      name: "Sin caché",
+      mark: "rose",
+      dashed: true,
+      endLabel: "10x",
+      points: [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6], [7, 7], [8, 8], [9, 9], [10, 10]],
+    },
+    {
+      name: "Con caché",
+      mark: "lilac",
+      endLabel: "2.15x",
+      points: [[1, 1.25], [2, 1.35], [3, 1.45], [4, 1.55], [5, 1.65], [6, 1.75], [7, 1.85], [8, 1.95], [9, 2.05], [10, 2.15]],
+    },
+  ]}
+  xTicks={[1, 2, 4, 6, 8, 10]}
+  yTicks={[0, 2, 4, 6, 8, 10]}
+  yFormat={(value) => `${value}x`}
+  xLabel="Solicitudes sobre el mismo prefijo"
+  notes={[{ x: 6, y: 1.75, text: "una escritura a 1.25x,\nluego relecturas a 0.1x", dx: -34, dy: -64 }]}
+  caption="Una escritura en caché a 1.25x y después cada relectura a 0.1x. La línea con caché se aplana. La línea sin caché crece con cada turno que recalcula el mismo prefijo."
+/>
+
+Los números salen de las tarifas publicadas por los propios proveedores. En OpenAI, una lectura cacheada tiene un descuento de hasta el 90% sobre la tarifa de entrada sin caché, y una escritura en caché cuesta 1.25x. En Anthropic, una lectura de caché es 0.1x y una escritura es 1.25x. La forma es la misma en ambos.
+
+El multiplicador convierte el prefijo en una palanca real. Un prefijo estable amortiza su escritura en la primera relectura. Así que la pregunta no es si el caching ayuda, sino cuánto del prefijo se puede mantener estable, y si se puede permitir que sea más largo de lo que la sesión necesitaría por sí sola.
+
+### Cuando un prefijo más largo deja de compensar
+
+Expandir un prefijo no siempre es gratis, porque el contenido extra hay que escribirlo una vez en la caché antes de poder leerlo barato. OpenAI publica el punto de cruce: la longitud de prefijo más corta a partir de la cual expandirlo a una caché de 1024 tokens sale más barato que dejarlo corto. Con una lectura a 0.1x y una escritura a 1.25x, el punto de equilibrio es
+
+$$L = 102.4 + \frac{1177.6}{N}$$
+
+donde N es el número de solicitudes que reutilizan el prefijo. La reutilización empuja el cruce hacia abajo.
+
+<LineFigure
+  title="Longitud de prefijo del punto de equilibrio (tokens)"
+  description="Longitud de prefijo del punto de equilibrio frente al número de solicitudes que reutilizan el prefijo, en escala logarítmica. 691 tokens con 2 solicitudes, 220 con 10, 114 con 100 y 103 con 1,963 solicitudes. El suelo está en 102.4 tokens."
+  xScale="log"
+  series={[
+    {
+      name: "Prefijo más corto del que compensa expandir a 1024 tokens",
+      mark: "lilac",
+      points: [[2, 691.2], [3, 494.9], [4, 396.8], [5, 337.9], [6, 298.7], [8, 249.6], [10, 220.2], [20, 161.3], [50, 125.9], [100, 114.2], [500, 104.8], [1963, 103]],
+    },
+  ]}
+  xTicks={[2, 10, 50, 100, 500, 2000]}
+  yTicks={[100, 300, 500, 700]}
+  xFormat={(value) => (value >= 1000 ? `${value / 1000}k` : String(value))}
+  xLabel="Solicitudes que reutilizan el prefijo"
+  reference={{ y: 102.4, label: "suelo de 102.4" }}
+  notes={[{ x: 10, y: 220.2, text: "221 tokens\ncon 10 solicitudes", dx: 26, dy: -74 }]}
+/>
+
+En diez solicitudes, expandir un prefijo original de al menos 221 tokens hasta 1024 tokens sale más barato. A medida que crece la reutilización, el cruce se acerca a 102.4 tokens. Por eso un harness que mantiene estable un system prompt enorme gana en una sesión larga, pero una sesión diminuta sin reutilización nunca ve el retorno.
+
+Una advertencia honesta: no existe un benchmark público y comparable que mida la tasa de aciertos de la caché de prompts entre Claude Code, Codex, pi y opencode sobre la misma tarea. La caché vive en el proveedor, así que una comparación justa tendría que fijar el modelo, el prompt y el proveedor, y luego medir tasa de aciertos y costo por ejecución. Nadie publica eso. Lo citable son las economías de los proveedores de arriba, más la estrategia de prefijo documentada de cada harness. Así que el ranking de este post va del mecanismo documentado y del costo que produce, no de una puntuación medida de tasa de aciertos.
+
+## Claude Code documenta el prefijo
+
+Claude Code es el ejemplo más claro porque escribe la estrategia. Ordena cada solicitud para que el contenido que casi nunca cambia vaya primero:
+
+<Chain
+  title="Orden de la solicitud en Claude Code: lo que menos cambia va primero"
+  steps={[
+    { label: "System prompt", mark: "lilac", sub: "Instrucciones centrales,\ndefiniciones de herramientas, estilo de salida\nCambios: al cargar herramientas, al actualizar la CLI" },
+    { label: "Contexto del proyecto", mark: "blue", sub: "CLAUDE.md, memoria automática, reglas\nCambios: al iniciar sesión,\nborrar o compactar" },
+    { label: "Conversación", mark: "amber", sub: "Mensajes y resultados de herramientas\nCambios: en cada turno" },
+  ]}
+/>
+
+Un cambio en la capa de conversación mantiene cacheadas las dos primeras capas. Un cambio en el system prompt invalida todo, porque todo el contenido posterior queda ahora detrás de un prefijo distinto. El plan mode y la carga de skills añaden sus instrucciones como mensajes de la conversación, así que dejan intacto el prefijo cacheado.
+
+Dos ajustes no son parte del texto del prompt pero sí de la clave de caché: el modelo y el nivel de effort. Cambiar cualquiera de los dos a mitad de sesión convierte el prompt idéntico en un prefijo completamente nuevo. Ese es el turno lento tras cambiar de modelo. El fast mode añade una cabecera de solicitud que también es parte de la clave, así que la primera solicitud con ella activada vuelve a leer la conversación entera.
+
+<BlockRows
+  stacked
+  title="Claude Code: cuatro turnos"
+  description="Cuatro turnos en Claude Code. El turno 1 procesa la solicitud entera. Los turnos 2 y 3 leen de la caché el prefijo sin cambios y procesan solo la cola nueva. En el turno 4 se cambió el modelo, así que todo se calcula de nuevo."
+  rows={[
+    { label: "Turno 1", note: "Todavía no hay caché. Se procesa la solicitud entera.", blocks: [{ text: "sistema", mark: "amber" }, { text: "proyecto", mark: "amber" }, { text: "mensaje 1", mark: "amber" }] },
+    { label: "Turno 2", note: "El prefijo sin cambios se lee de la caché.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "proyecto", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "amber" }, { text: "mensaje 2", mark: "amber" }] },
+    { label: "Turno 3", note: "Solo se procesa la cola nueva.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "proyecto", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "lilac" }, { text: "mensaje 2", mark: "lilac" }, { text: "respuesta 2", mark: "amber" }, { text: "mensaje 3", mark: "amber" }] },
+    { label: "Turno 4: modelo cambiado", note: "El modelo y el nivel de effort son parte de la clave de caché. Todo se calcula de nuevo.", blocks: [{ text: "sistema", mark: "rose" }, { text: "proyecto", mark: "rose" }, { text: "mensaje 1", mark: "rose" }, { text: "respuesta 1", mark: "rose" }, { text: "mensaje 2", mark: "rose" }, { text: "respuesta 2", mark: "rose" }, { text: "mensaje 3", mark: "rose" }, { text: "mensaje 4", mark: "rose" }] },
+  ]}
+  legend={[
+    { label: "Leído de la caché", mark: "lilac" },
+    { label: "Nuevo", mark: "amber" },
+    { label: "Calculado de nuevo", mark: "rose" },
+  ]}
+/>
+
+### Qué invalida la caché
+
+Claude Code documenta la lista completa de invalidaciones, que es lo más parecido a un manual de operaciones para la latencia de agentes. Cualquiera de estas cosas hace que la siguiente solicitud falle en parte o en todo de la caché y la reconstruya:
+
+- **Cambiar de modelo**: cada modelo tiene su propia caché. El mismo prompt es un prefijo nuevo en el otro modelo. Claude Code pide confirmar el cambio solo mientras la caché sigue caliente. Cuando el TTL ya ha pasado, cambia sin preguntar.
+
+- **Cambiar el nivel de effort**: el effort es parte de la clave de caché dentro del mismo modelo.
+
+- **Activar o desactivar el fast mode**: añade una cabecera que es parte de la clave.
+
+- **Conectar o desconectar un servidor MCP**: las definiciones de herramientas viven en el system prompt. Si el servidor carga herramientas en el prefijo, el conjunto cambia y la caché se invalida. Las deferred tools solo añaden contenido nuevo, así que lo conservan.
+
+- **Denegar una herramienta entera**: quitar una herramienta integrada del contexto cambia la capa del system prompt.
+
+- **Compactar la conversación**: el resumen sustituye al historial, así que la capa de conversación deja de compartir prefijo con la antigua. La solicitud de resumen reutiliza la caché caliente, así que compactar a mitad de una tarea cuesta una fracción del tamaño del contexto. Compactar una sesión de hace mucho tiempo es el caso caro, porque la caché ya expiró y todo el historial se reprocesa.
+
+- **Actualizar Claude Code**: una versión nueva cambia el system prompt o las definiciones de herramientas, así que la primera solicitud reconstruye desde arriba.
+
+Algunas acciones parecen que deberían invalidar y no lo hacen. Editar archivos del repositorio añade un aviso de cambio de archivo en lugar de reescribir el historial. Editar CLAUDE.md a mitad de sesión no invalida la caché, pero el cambio tampoco se aplica hasta el próximo clear, compact o reinicio. Cambiar el modo de permisos es seguro para la caché, salvo el plan mode con el ajuste opusplan, que cambia el modelo y por tanto es un cambio de modelo. Rebobinar trunca de vuelta a un prefijo que ya está cacheado, así que lee la entrada antigua en lugar de construir una nueva.
+
+### Tiempo de vida de la caché
+
+Los prefijos cacheados expiran tras un periodo de inactividad, y cada solicitud que acierta en la caché reinicia el temporizador. Así que la caché sigue caliente mientras se trabaja, y el primer turno de vuelta después de un descanso recalcula toda la entrada.
+
+Claude Code elige el TTL por grupo de solicitudes. En una suscripción de Claude dentro del uso del plan, la conversación principal recibe una hora y la mayoría de las solicitudes de apoyo reciben cinco minutos. Con una API key, créditos de uso o un proveedor de nube, la conversación principal queda por defecto en cinco minutos. El TTL se puede fijar con los ajustes promptCacheTtl y subagentPromptCacheTtl o con sus variables de entorno.
+
+La elección del TTL es un compromiso real. El TTL de una hora mantiene caliente una sesión larga e inactiva, pero factura las escrituras en caché a una tarifa más alta. Compensa cuando se deja una sesión y se vuelve a ella. Cuesta más en ráfagas cortas que nunca se quedan inactivas más de cinco minutos.
+
+El TTL es donde se encuentran el costo del prefill y la latencia. Un fallo de caché en un system prompt largo no solo encarece la factura: también cuesta latencia de primera respuesta, porque el prefijo compartido hay que recalcularlo antes de que el modelo pueda empezar a generar. Anthropic documenta un patrón de precalentamiento para aplicaciones sensibles a la latencia: enviar una solicitud con max_tokens fijado en 0 para cargar el prompt y escribir la caché, y devolver sin generar. Eso elimina la penalización de latencia del fallo de caché en la primera interacción real y reduce el time-to-first-token. El compromiso es real: la solicitud de calentamiento es una escritura en caché normal, así que cobra una escritura si el prefijo todavía no está cacheado. También cuesta una solicitud real al proveedor. Es el mismo compromiso que asume opencode v2 con su warming de keep-alive.
+
+### Alcance de la caché
+
+La caché queda en la práctica acotada a una máquina y un directorio. El system prompt incrusta el directorio de trabajo, la plataforma, el shell, la versión del sistema operativo y las rutas de memoria, así que dos sesiones en directorios distintos construyen prefijos distintos y ninguna aprovecha la caché de la otra. Las sesiones paralelas en el mismo directorio sí comparten caché entre sí. La caché del proveedor subyacente es más amplia: está aislada entre organizaciones y a veces entre workspaces, pero compartida entre cualquier par de solicitudes con el mismo modelo y prefijo.
+
+Ese alcance explica un tropiezo habitual. Los worktrees del mismo repositorio tienen cada uno su propio directorio de trabajo, así que no se aprovechan entre ellos aunque el repositorio sea el mismo. Un subagente arranca su propia conversación con su propio system prompt y su propio juego de herramientas, así que su primera solicitud no lee la caché del padre. Un fork hereda el padre tal cual, así que sí la lee.
+
+### Comprobar la tasa de aciertos de la caché
+
+El rendimiento de la caché se manifiesta en dos conteos de tokens que la API reporta en cada respuesta. Claude Code los expone en el objeto usage, que se puede leer en una statusline o en /usage.
+
+- **cache_creation_input_tokens**: tokens escritos en la caché en este turno. Se facturan a la tarifa de escritura en caché.
+
+- **cache_read_input_tokens**: tokens servidos desde la caché en este turno. Se facturan a aproximadamente el 10% de la tarifa estándar de entrada.
+
+Una proporción alta de lectura frente a creación significa que el caching funciona. Si la creación se mantiene alta turno tras turno, algo del prefijo está cambiando. Ese es el diagnóstico. La lista de invalidaciones de arriba dice qué acción lo causó.
+
+Claude Code trata esta proporción como un asunto de nivel de servicio, no como una curiosidad. El equipo de operación monitoriza la tasa de aciertos de la caché como un SLA interno y lanza alertas sobre ella, porque unos pocos puntos porcentuales de fallo cambian de forma significativa el costo y la latencia en una flota de sesiones de agentes. Por eso el harness invierte tanto esfuerzo en mantener estable el prefijo: a la escala a la que corre Claude Code, un prefijo inestable no son unos céntimos desperdiciados, es una regresión medible de latencia y costo. La economía del proveedor es la misma para todos. El único trabajo del harness es mantener alta la tasa de aciertos.
+
+Para un resumen por sesión, hay que ejecutar /usage tras la primera respuesta. Claude Code añade una línea de prompt-cache al bloque de sesión con la proporción de aciertos, el número de fallos y si la caché está caliente ahora mismo. Es la forma más rápida de confirmar que un turno lento fue un fallo de caché y no un modelo lento.
+
+## Codex se apoya en el proveedor
+
+Codex va al extremo contrario. No documenta una estrategia de ordenación del prefijo. El caching es por completo el automatic prompt caching de OpenAI. El contexto renderizado completo se cachea, y un prefijo cacheado sigue elegible durante unos 30 minutos después de la última escritura o reutilización. Los modelos más antiguos lo mantienen entre 5 y 10 minutos hasta una hora.
+
+<BlockRows
+  stacked
+  title="Codex: cuatro turnos"
+  description="Cuatro turnos en Codex. El prompt caching viene activado por defecto. Los turnos 2 y 3 leen de la caché el prefijo coincidente. En el turno 4 cambiaron las instructions, así que todo lo posterior al cambio se calcula de nuevo."
+  rows={[
+    { label: "Turno 1", note: "El prompt caching de OpenAI viene activado por defecto.", blocks: [{ text: "instructions", mark: "amber" }, { text: "proyecto", mark: "amber" }, { text: "mensaje 1", mark: "amber" }] },
+    { label: "Turno 2", note: "Todo el prefijo renderizado debe coincidir para reutilizar la caché.", blocks: [{ text: "instructions", mark: "lilac" }, { text: "proyecto", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "amber" }, { text: "mensaje 2", mark: "amber" }] },
+    { label: "Turno 3", note: "Un prefijo cacheado sigue elegible durante unos 30 minutos.", blocks: [{ text: "instructions", mark: "lilac" }, { text: "proyecto", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "lilac" }, { text: "mensaje 2", mark: "lilac" }, { text: "respuesta 2", mark: "amber" }, { text: "mensaje 3", mark: "amber" }] },
+    { label: "Turno 4: instructions cambiadas", note: "Un cambio antes de un breakpoint invalida todo lo que va después.", blocks: [{ text: "instructions", mark: "rose" }, { text: "proyecto", mark: "rose" }, { text: "mensaje 1", mark: "rose" }, { text: "respuesta 1", mark: "rose" }, { text: "mensaje 2", mark: "rose" }, { text: "respuesta 2", mark: "rose" }, { text: "mensaje 3", mark: "rose" }, { text: "mensaje 4", mark: "rose" }] },
+  ]}
+  legend={[
+    { label: "Leído de la caché", mark: "lilac" },
+    { label: "Nuevo", mark: "amber" },
+    { label: "Calculado de nuevo", mark: "rose" },
+  ]}
+/>
+
+Eso significa que una pausa larga cuesta la caché, no un cambio de código. No hay capas a nivel de harness que protejan el contexto del sistema, así que la tasa de aciertos depende casi por completo de la forma de la sesión: cuánto del prefijo se mantiene idéntico byte a byte entre turnos y qué tan cortos son los huecos.
+
+Codex también se apoya en las demás restricciones del proveedor. OpenAI cachea el estado de máquinas individuales, y el tráfico por encima de unas 15 solicitudes por minuto puede desbordarse a otra máquina. Una solicitud solo puede reutilizar un prefijo cacheado si aterriza en una máquina que tenga una entrada coincidente y no expirada. Así que en alta concurrencia la tasa de aciertos de la caché no va solo de un prefijo estable: también va del enrutado. OpenAI expone una prompt cache key para ayudar a que las solicitudes con el mismo prefijo lleguen a la misma máquina, pero no fija ni garantiza un acierto de lectura. Este es el techo práctico de cuánto puede controlar un agente su propia tasa de aciertos.
+
+## pi compacta el prefijo
+
+pi afronta el problema de las sesiones largas con compactación. La auto-compactación se dispara cuando el contexto estimado supera la ventana menos una reserva. La reserva por defecto es de 16,384 tokens y la ventana de mensajes recientes conservados por defecto es de 20,000 tokens; ambas se pueden configurar en los ajustes.
+
+<BlockRows
+  stacked
+  title="pi: compactación"
+  description="Cuatro turnos en pi. Los turnos 2 y 3 reutilizan el prefijo a medida que se añade historial. En el turno 4, la compactación reconstruye el prefijo como sistema, resumen y mensajes conservados."
+  rows={[
+    { label: "Turno 1", note: "El caching lo gestiona el proveedor.", blocks: [{ text: "sistema", mark: "amber" }, { text: "mensaje 1", mark: "amber" }] },
+    { label: "Turno 2", note: "El historial añadido reutiliza el prefijo.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "amber" }, { text: "mensaje 2", mark: "amber" }] },
+    { label: "Turno 3", note: "El contexto crece hacia el límite de la ventana.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "lilac" }, { text: "mensaje 2", mark: "lilac" }, { text: "respuesta 2", mark: "amber" }, { text: "mensaje 3", mark: "amber" }] },
+    { label: "Turno 4: /compact", note: "El prefijo se reconstruye desde el resumen y los mensajes conservados. Las escrituras en caché están desactivadas en la llamada de compactación.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "resumen", mark: "amber" }, { text: "msgs conservados", mark: "amber" }] },
+  ]}
+  legend={[
+    { label: "Leído de la caché", mark: "lilac" },
+    { label: "Nuevo", mark: "amber" },
+    { label: "Calculado de nuevo", mark: "rose" },
+  ]}
+/>
+
+Retrocede desde el mensaje más nuevo hasta llegar al umbral de mensajes recientes, recopila los mensajes más viejos y genera un resumen estructurado. Después reconstruye el contexto para la siguiente solicitud como sistema más resumen más los mensajes conservados a partir de la frontera. La llamada de compactación en sí es un prompt de un solo uso poco probable de reutilizar, así que donde el proveedor lo permite, pi desactiva las escrituras en caché de esa llamada.
+
+La compactación es un compromiso deliberado: produce un prefijo mucho más corto, así que las solicitudes siguientes facturan menos tokens de entrada, pero ese prefijo más corto no comparte frontera con el antiguo, así que la caché de la conversación se reinicia. El system prompt y cualquier contexto de proyecto sin cambios todavía pueden acertar en la caché.
+
+## opencode v2 calienta y compacta
+
+opencode v2 combina ambas ideas. El session warming envía solicitudes periódicas de keep-alive al modelo que conservan el prompt cacheado del lado del proveedor mientras se está en pausa. Viene desactivado por defecto. Al activarlo, envía una solicitud de warming tras cuatro minutos de inactividad, la repite mientras la sesión siga inactiva y se detiene 30 minutos después de la última solicitud que no sea de warming.
+
+<BlockRows
+  stacked
+  title="opencode v2: warming y compactación"
+  description="Cuatro turnos en opencode v2. El turno 2 reutiliza el prefijo. En el turno 3, tras cuatro minutos de inactividad, una solicitud de warming mantiene viva la caché del proveedor. En el turno 4, la auto-compactación reconstruye la solicitud desde un checkpoint."
+  rows={[
+    { label: "Turno 1", note: "El caching lo gestiona el proveedor.", blocks: [{ text: "sistema", mark: "amber" }, { text: "mensaje 1", mark: "amber" }] },
+    { label: "Turno 2", note: "El historial añadido reutiliza el prefijo.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "amber" }, { text: "mensaje 2", mark: "amber" }] },
+    { label: "Turno 3: 4 minutos inactivo", note: "Una solicitud de warming mantiene viva la caché del proveedor. La respuesta se descarta.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "lilac" }, { text: "mensaje 2", mark: "lilac" }, { text: "warming", mark: "amber" }] },
+    { label: "Turno 4: auto-compactación", note: "Las solicitudes se reconstruyen desde el último checkpoint. El prefijo se reinicia ahí.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "checkpoint", mark: "amber" }, { text: "msgs recientes", mark: "amber" }] },
+  ]}
+  legend={[
+    { label: "Leído de la caché", mark: "lilac" },
+    { label: "Nuevo", mark: "amber" },
+    { label: "Calculado de nuevo", mark: "rose" },
+  ]}
+/>
+
+La solicitud de warming es un no-op: se le dice al modelo que no haga trabajo y que responda con OK. Cuesta una solicitud real al proveedor, así que tiene un costo y cuenta contra los rate limits. Su único trabajo es mantener viva una entrada de caché de vida corta a través de una pausa.
+
+Cuando el contexto sí se llena, la auto-compactación sustituye una parte antigua de la sesión por un checkpoint. El checkpoint guarda un resumen estructurado más una cola serializada del contexto reciente. Se dispara cuando el tamaño estimado de la solicitud supera el límite de contexto menos el mayor entre los tokens de salida solicitados y un búfer. La v2 estima serializando la solicitud a JSON y asumiendo cuatro caracteres por token, luego reconstruye la solicitud desde el último checkpoint más los mensajes posteriores y reintenta el paso. La compactación es con pérdida, pero no borra los mensajes duraderos anteriores de la sesión.
+
+## El harness se gana la tasa de aciertos
+
+El proveedor ejecuta la caché. El harness decide cuán estable se mantiene el prefijo y, por tanto, con qué frecuencia las solicitudes realmente aciertan en ella. Claude Code documenta la lista de invalidaciones, Codex lo deja en manos del proveedor, y pi y opencode v2 reconstruyen un prefijo más corto al compactar para mantener a raya la factura de entrada.
+
+Así que cuando un turno va lento, hay que revisar la tasa de aciertos de la caché antes de culpar al modelo. Un turno lento suele ser un fallo de caché provocado por uno mismo: un cambio de modelo, una edición en una capa que casi nunca cambia o un hueco lo bastante largo para que el TTL expire. La solución es mantener estable el prefijo, no esperar a un modelo más rápido.
+
+---
+
+Hago este trabajo para equipos como una auditoría de costo y velocidad de LLM a precio fijo.\
+Detalles: [auditoría de costo y velocidad de LLM](https://kamran.sh/audit?utm_source=saybackend&utm_medium=post&utm_campaign=audit).

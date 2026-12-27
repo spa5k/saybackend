@@ -1,0 +1,47 @@
+---
+title: "Changelog de janvier 2026"
+description: "Changelog de SayBackend pour janvier 2026 : gestion des thèmes, prise en charge des diagrammes Mermaid et améliorations de l'infrastructure."
+date: "2026-01-30"
+ogImage: "/images/2026-changelog-og.png"
+oldPath: "00-saybackend-changelog"
+tags:
+  - "changelog"
+  - "theme-management"
+  - "mermaid"
+  - "infrastructure"
+  - "cloudflare"
+  - "astro"
+  - "react"
+  - "solidjs"
+  - "typescript"
+  - "javascript"
+---
+
+import Callout from "@/components/mdx/Callout";
+
+---
+
+## Refonte de la gestion des thèmes 🎨
+
+- Refactorisation de la gestion des thèmes dans un composant `ThemeManager` et une API centralisés
+- Mise à jour de tous les composants et styles pour utiliser le nouveau système de thèmes
+- Remplacement de l'observation dynamique du mode sombre par l'utilitaire `fromShikiTheme` de Shiki, pour de meilleures performances
+
+## Nouveau composant de diagrammes Mermaid 📊
+
+- Introduction d'un nouveau composant Mermaid basé sur React avec des fonctionnalités interactives
+- Les diagrammes prennent désormais en charge le zoom et le déplacement (pan) dans une vue modale
+- Remplacement de l'ancienne implémentation SolidJS par React, pour une meilleure intégration
+
+## Mises à jour de l'infrastructure 🛠️
+
+- Ajout de la configuration Wrangler initiale pour les assets des Cloudflare Workers
+- Activation de `platformProxy` dans la configuration de l'adaptateur Cloudflare
+- Mise à jour du nom du projet en `saybackend` dans toutes les configurations
+- Ajout du fichier `.assetsignore` pour une meilleure gestion des assets
+
+## Autres changements
+
+- Suppression de l'intégration rehype-mermaid et des dépendances associées
+- Améliorations de l'optimisation des images via ImgBot
+- Mode strict de PostgreSQL activé pour les migrations du blog

@@ -1,0 +1,265 @@
+---
+title: "Rode o Kafka localmente com Docker Compose e modo KRaft"
+description: "Suba o Apache Kafka localmente com Docker Compose e modo KRaft, evite o ZooKeeper, configure advertised listeners e verifique o broker com o Kafka UI."
+date: "2025-01-28"
+oldPath: "05-kafka-in-docker-kraft"
+tags:
+  - "kafka"
+  - "docker"
+  - "kraft"
+  - "streaming"
+  - "apache-kafka"
+faqs:
+  - question: "O que é o modo KRaft no Kafka?"
+    answer: "O KRaft (Kafka Raft) substitui o ZooKeeper pelo quórum de metadados embutido do Kafka. Ele simplifica ambientes locais e segue a arquitetura mais nova do Kafka."
+  - question: "Ainda preciso do ZooKeeper para desenvolvimento local?"
+    answer: "Não, se você usar o modo KRaft. Este guia mostra uma configuração Docker que roda Kafka sem ZooKeeper."
+  - question: "Como criar tópicos em um setup Kafka local com Docker?"
+    answer: "Você pode criar tópicos pela CLI do Kafka dentro do container ou usando uma ferramenta de UI conectada ao broker. De qualquer forma, o broker precisa estar acessível a partir do seu host/rede."
+  - question: "Qual é o problema de rede do Docker mais comum com Kafka?"
+    answer: "Advertised listeners. Se o broker anunciar o host/porta errados, os clientes conseguem conectar inicialmente, mas falham ao receber o endereço anunciado pelo broker."
+  - question: "O KRaft está pronto para produção?"
+    answer: "Depende da sua versão do Kafka e dos requisitos operacionais. Para desenvolvimento local, é um excelente padrão; para produção, siga a orientação oficial do Kafka para a sua versão alvo."
+ogImage: "/images/5-kafka-docker/kafka_docker_kraft_og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+import TopicCreation from "./1_kafka_ui_topic_creation.png";
+import BasicTxt from "./2_basic_text_messages.png";
+import StructuredJson from "./3_json_message.png";
+import MessagesOnUI from "./4_messages_on_ui.png";
+import { KraftCompare } from "@/components/react/blog/kafka/KraftCompare";
+
+## Por que o modo KRaft importa
+
+<Callout type="info">
+  **Resposta direta:** Para desenvolvimento local de Kafka em 2026, use um único broker
+  Kafka em modo KRaft mais Kafka UI. A configuração crítica é
+  `KAFKA_ADVERTISED_LISTENERS`; se ela apontar para o host ou porta errados, os clientes
+  conectam uma vez e depois falham nos metadados do broker.
+</Callout>
+
+Kafka Raft Metadata (KRaft) é um novo modo do Apache Kafka que elimina a necessidade do Zookeeper. Ele foi introduzido no KIP-500 para remover a dependência do kafka no Zookeeper.
+O Apache Kafka tradicionalmente exigia o Zookeeper para coordenação de cluster - até o modo KRaft (Kafka Raft Metadata) chegar. Esta atualização elimina as dependências do Zookeeper enquanto melhora:
+
+<KraftCompare />
+
+> Fonte da comparação: [modo Kafka Raft Metadata (KRaft)](https://developer.confluent.io/learn/kraft/)
+
+- **Arquitetura simplificada**: Menos partes móveis
+- **Recuperação mais rápida**: Mudanças de metadados acontecem em milissegundos
+- **Escalonamento mais fácil**: Comportamento de cluster mais previsível
+
+Recentemente eu queria configurar o Kafka para o meu desenvolvimento local, e depois de algumas tentativas, confesso, finalmente consegui. Vou mostrar como foi.
+
+Este guia foca no loop local do broker. Se você também está reforçando os fundamentos de deploy, veja o [guia de self-hosting do Next.js](/blog/2024-sep-nextjs-deploy-any-server/) e o [guia de otimização de imagem Docker para Go](/blog/2024-jun-golang-dockerfile-optimized/) para a mesma mentalidade de produção container-first.
+
+## Pré-requisitos
+
+- Docker (versão mais recente?)
+- 4GB+ de memória livre (containers de Kafka podem ser famintos)
+
+## Setup completo do Docker Compose
+
+```yaml
+services:
+  kafka:
+    image: apache/kafka:latest
+    container_name: broker
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://broker:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@broker:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    ports:
+      - "9094:9094"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "./opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8088:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: broker:9092
+      KAFKA_CLUSTERS_0_READONLY: "false"
+    depends_on:
+      kafka:
+        condition: service_healthy
+```
+
+**Configuração do Kafka:**
+
+- `KAFKA_NODE_ID`: Identificador único do broker
+- `KAFKA_PROCESS_ROLES`: Papéis de broker e controller
+- `KAFKA_LISTENERS`: Listeners para diferentes protocolos
+- `KAFKA_ADVERTISED_LISTENERS`: Endereços anunciados aos clientes
+- `KAFKA_LISTENER_SECURITY_PROTOCOL_MAP`: Mapa de protocolos de segurança
+- `KAFKA_INTER_BROKER_LISTENER_NAME`: Nome do listener inter-broker
+- `KAFKA_CONTROLLER_QUORUM_VOTERS`: Votantes do quórum de controllers
+- `KAFKA_CONTROLLER_LISTENER_NAMES`: Nomes dos listeners de controller
+- `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR`: Fator de replicação do tópico de offsets
+- `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR`: Fator de replicação do log de estado de transações
+- `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR`: ISR mínimo do log de estado de transações
+
+## Comandos de gerenciamento do cluster
+
+**Inicie todos os serviços:**
+
+```bash
+docker-compose up -d
+```
+
+**Verifique os containers em execução:**
+
+```bash
+docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+```
+
+**Saída esperada:**
+
+```
+NAMES     STATUS              PORTS
+broker            Up 4 minutes (healthy)    9092/tcp, 0.0.0.0:9094->9094/tcp
+kafka-ui          Up 4 minutes              0.0.0.0:8088->8080/tcp
+```
+
+## Monitoramento com o Kafka UI
+
+Depois de iniciar os containers, acesse http://localhost:8088 para:
+
+- Ver o status do broker em tempo real
+- Inspecionar configurações de tópicos
+- Monitorar o consumer lag
+- Explorar payloads de mensagens
+- Gerenciar ACLs (listas de controle de acesso)
+
+## URLs de conexão para usar nas suas aplicações
+
+Você vai precisar se conectar ao broker usando a seguinte URL:
+
+- Se estiver rodando fora do docker:
+
+```
+localhost:9094
+```
+
+- Se estiver rodando dentro do docker:
+
+```
+broker:9092
+```
+
+## Gerenciamento de tópicos: CLI vs UI
+
+**Criação por linha de comando:**
+
+```bash
+docker exec broker /opt/kafka/bin/kafka-topics.sh \
+  --topic orders \
+  --create \
+  --bootstrap-server localhost:9092 \
+  --partitions 3 \
+  --replication-factor 1
+```
+
+**Alternativa pela UI:**
+
+1. Navegue até Topics → Create Topic
+2. Defina partições/replicação
+3. Clique em "Submit"
+
+<Picture
+  src={TopicCreation}
+  alt="Criação de tópico no Kafka UI"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## Padrões de produção de mensagens
+
+**Mensagens de texto básicas:**
+
+```bash
+docker exec -it broker /opt/kafka/bin/kafka-console-producer.sh \
+  --topic orders \
+  --bootstrap-server localhost:9092
+```
+
+<Picture
+  src={BasicTxt}
+  alt="Produtor de console do Kafka"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+**JSON estruturado:**
+
+```bash
+# Using jq for JSON formatting
+echo '{"id":1001, "amount":49.99}' | jq -c | docker exec -i broker /opt/kafka/bin/kafka-console-producer.sh \
+  --topic orders \
+  --bootstrap-server localhost:9092
+```
+
+<Picture
+  src={StructuredJson}
+  alt="Produtor de console do Kafka"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Você também pode ver as mensagens na UI:
+
+<Picture
+  src={MessagesOnUI}
+  alt="Mensagens do Kafka na UI"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## Checklist de solução de problemas
+
+**Os brokers não conectam?**
+
+- Verifique conflitos de porta com `netstat -tuln | grep 9092`
+
+**A UI não mostra os tópicos?**
+
+- Confira se os bootstrap servers batem na config da UI
+- Verifique os logs do container: `docker logs kafka-ui`
+
+## Quando escolher este setup
+
+**Bom para:**
+
+- Desenvolvimento local
+- Pipelines de CI/CD
+- Prototipagem de novas funcionalidades
+
+**Não serve para:**
+
+- Deploys em produção
+- Requisitos de alta disponibilidade
+- Dados sensíveis
+
+## Saiba mais
+
+- [Modo Kafka Raft Metadata (KRaft)](https://developer.confluent.io/learn/kraft/)
+- [Mais detalhes sobre o KRaft](https://docs.confluent.io/platform/current/kafka-metadata/kraft.html#kraft-overview)

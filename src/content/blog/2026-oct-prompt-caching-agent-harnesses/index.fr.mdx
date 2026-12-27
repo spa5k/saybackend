@@ -1,0 +1,377 @@
+---
+title: "Prompt caching dans les agents de code : comment fonctionne le prompt caching dans les différents harnesses."
+seoTitle: "Comment fonctionne le prompt caching dans les harnesses d’agents de code"
+ogImage: "/images/prompt-caching-og.png"
+description: "Les agents de code renvoient l’intégralité du contexte à chaque tour et les fournisseurs mettent en cache par correspondance exacte de préfixe. Découvrez comment chaque harness façonne ce préfixe et pourquoi l’économie diffère."
+date: "2026-10-14"
+slug: "prompt-caching-agent-harnesses"
+draft: false
+tags:
+  - "llm-inference"
+  - "prompt-caching"
+  - "claude-code"
+  - "codex"
+  - "opencode"
+  - "ai-coding"
+faqs:
+  - question: "Pourquoi changer de modèle rend-il un tour lent ?"
+    answer: "Chaque modèle a son propre cache. Le prompt identique constitue un préfixe nouveau pour l’autre modèle, donc la requête entière est recalculée."
+  - question: "Modifier CLAUDE.md en cours de session prend-il effet immédiatement ?"
+    answer: "Dans Claude Code, le contexte projet est lu au démarrage de la session, donc les modifications en cours de session attendent une nouvelle session ou une frontière de compaction."
+  - question: "Quel harness met le mieux en cache ?"
+    answer: "Pour tous, le cache vit chez le fournisseur. Ce qui change, c’est la manière dont chaque harness maintient le préfixe stable. Claude Code documente la liste des invalidations, pi et opencode v2 reconstruisent un préfixe plus court à la compaction, et les autres s’en remettent aux réglages par défaut du fournisseur : c’est donc la forme de la session qui décide du taux de réussite."
+---
+
+import "katex/dist/katex.min.css";
+import PrefixCacheStructure from "@/components/mdx/PrefixCacheStructure";
+import PrefixCacheWorkflow from "@/components/mdx/PrefixCacheWorkflow";
+import { BlockRows } from "@/components/paper/BlockRows";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { Chain } from "@/components/paper/Chain";
+import { LineFigure } from "@/components/paper/LineFigure";
+
+Certains tours sont rapides et peu coûteux. D’autres sont lents sans raison apparente. Même modèle, même dépôt, même session. La différence ne vient presque jamais du modèle. Elle tient à ce que le début de la requête corresponde encore à ce que le fournisseur a traité récemment.
+
+Ce début, c’est le préfixe. Dans les charges de travail des agents, c’est la partie qui mérite un vrai travail d’ingénierie.
+
+## Le préfixe est la clé du cache
+
+Le modèle ne se souvient pas de la session. À chaque tour, le harness renvoie l’intégralité du contexte : le prompt système, le contexte projet, tous les messages et résultats d’outils précédents, plus le nouveau message. La majeure partie de chaque requête est donc identique à la précédente.
+
+Le fournisseur évite de retraiter cette partie identique en comparant le début de la requête au contenu qu’il a traité récemment. Seul ce qui a changé après la correspondance est recalculé. La partie en cache est facturée à un tarif inférieur.
+
+La correspondance est exacte. Le moindre changement dans le préfixe entraîne le recalcul de tout ce qui suit. Il n’existe pas de cache par fichier ni par segment. Telle est la contrainte dans laquelle chaque harness doit travailler.
+
+<BlockRows
+  bleed
+  title="Trois tours d’une même session"
+  description="Trois tours d’une même session. Le tour 1 écrit dans le cache le prompt système, le contexte projet et le message 1. Le tour 2 lit ces trois éléments depuis le cache et écrit le message 2. Au tour 3, le contexte projet a changé : le prompt système est donc lu depuis le cache et tout ce qui suit est recalculé."
+  rows={[
+    {
+      label: "Tour 1",
+      blocks: [
+        { text: "système", mark: "amber" },
+        { text: "projet", mark: "amber" },
+        { text: "message 1", mark: "amber" },
+      ],
+    },
+    {
+      label: "Tour 2",
+      blocks: [
+        { text: "système", mark: "lilac" },
+        { text: "projet", mark: "lilac" },
+        { text: "message 1", mark: "lilac" },
+        { text: "message 2", mark: "amber" },
+      ],
+    },
+    {
+      label: "Tour 3",
+      blocks: [
+        { text: "système", mark: "lilac" },
+        { text: "projet, modifié", mark: "rose" },
+        { text: "message 1", mark: "rose" },
+        { text: "message 2", mark: "rose" },
+        { text: "message 3", mark: "rose" },
+      ],
+    },
+  ]}
+  legend={[
+    { label: "Lu depuis le cache", mark: "lilac" },
+    { label: "Écrit dans le cache", mark: "amber" },
+    { label: "Recalculé", mark: "rose" },
+  ]}
+  notes={[{ row: 2, block: 1, side: "below", text: "une édition ici : tout ce qui suit est recalculé" }]}
+/>
+
+## Ce que le moteur met réellement en cache
+
+Le mécanisme n’est pas un modèle qui se souvient. C’est un cache d’état caché. Pendant la génération, un modèle autorégressif effectue deux types de travail très différents.
+
+Le prefill lit le prompt entier d’un coup et calcule l’état clé-valeur de chaque token qu’il contient. Ce travail est intensif en calcul et parallèle. Le decode génère ensuite un nouveau token à la fois, en lisant l’état clé-valeur construit pendant le prefill. Le decode est limité par la mémoire et séquentiel. Dans une requête longue, le prefill représente une petite fraction des tokens mais une grande fraction du calcul.
+
+C’est cet état clé-valeur que le cache stocke. Pas le texte. Il s’agit de l’état d’attention que le modèle a calculé pour chaque token du préfixe : les clés et les valeurs que lit chaque étape d’attention ultérieure. Quand une nouvelle requête partage un préfixe avec une requête déjà traitée, le moteur réutilise cet état clé-valeur stocké au lieu de le recalculer, et commence le décodage à la frontière partagée.
+
+vLLM l’implémente sous le nom d’automatic prefix caching. Il met en cache les blocs clé-valeur des requêtes déjà traitées et réutilise ces blocs quand arrive une nouvelle requête avec le même préfixe. Une nouvelle requête qui partage un préfixe saute le recalcul de la partie partagée.
+
+<PrefixCacheStructure title="La structure de données du cache de préfixes" caption="Le pool de blocs contient tous les blocs. La file des blocs libres recense les blocs qu’aucune requête n’utilise. Cache blocks associe un hash de bloc à un ID de bloc. Request blocks associe une requête aux IDs de blocs qui lui sont alloués." />
+
+La correspondance ne porte pas sur le prompt entier. Elle se fait bloc par bloc. Le moteur découpe l’état clé-valeur en blocs de taille fixe. Chaque bloc est identifié par un hash, et ce hash dépend des tokens du bloc plus le hash du bloc parent qui le précède. Le troisième bloc n’est donc pas identifié par ses seuls tokens : il est identifié par ces tokens accompagnés du hash des deux premiers blocs.
+
+<BlockRows
+  title="Un token modifié rompt la chaîne"
+  description="Quatre blocs en cache, chacun avec un hash qui inclut celui du bloc qui le précède. Une nouvelle requête a les mêmes tokens, sauf un token dans le bloc 1. Le bloc 0 correspond. Le bloc 1 ne correspond pas, et les blocs 2 et 3 non plus, car leur hash de parent a changé."
+  rows={[
+    {
+      label: "Dans le cache",
+      blocks: [
+        { text: "bloc 0", mark: "lilac", sub: "h0 = H(t0)" },
+        { text: "bloc 1", mark: "lilac", sub: "h1 = H(h0, t1)" },
+        { text: "bloc 2", mark: "lilac", sub: "h2 = H(h1, t2)" },
+        { text: "bloc 3", mark: "lilac", sub: "h3 = H(h2, t3)" },
+      ],
+    },
+    {
+      label: "Nouvelle requête",
+      blocks: [
+        { text: "mêmes tokens", mark: "lilac", sub: "h0 : réussite" },
+        { text: "1 token diffère", mark: "rose", sub: "nouveau hash : échec" },
+        { text: "mêmes tokens", mark: "rose", sub: "nouveau parent : échec" },
+        { text: "mêmes tokens", mark: "rose", sub: "nouveau parent : échec" },
+      ],
+    },
+  ]}
+  notes={[{ row: 1, block: 2, side: "below", text: "mêmes tokens, mais le hash du parent a changé" }]}
+/>
+
+<PrefixCacheWorkflow title="Comment une nouvelle requête réutilise le préfixe" caption="L’ordonnanceur hash le prompt de la requête, recherche les blocs déjà calculés, les touche pour qu’ils ne soient pas évincés, puis alloue la nouvelle queue." />
+
+C’est ce hash chaîné qui rend la correspondance de préfixe exacte. Une requête ne correspond à une entrée existante du cache que si, bloc par bloc, ses hashes concordent depuis le début. Un seul token modifié altère ce bloc et toute la chaîne de hashes parents qui suit, et la correspondance s’arrête là. Le moteur ne met en cache que des blocs complets. Un préfixe qui se termine au milieu d’un bloc ne gagne donc rien du bloc partiel, quelle que soit la part partagée.
+
+Le hash porte aussi la clé de cache au-delà du simple texte. Le hash de bloc inclut des entrées supplémentaires qui rendent le bloc unique, comme un ID d’adaptateur LoRA, un hash d’image multimodale ou un cache salt. Un cache salt isole une requête des autres dans un environnement partagé ou multi-tenant, si bien que seules les requêtes qui partagent le même salt peuvent réutiliser les blocs en cache. C’est à la fois une frontière de correction et une frontière de sécurité.
+
+La limite critique tient à la phase qu’il améliore. Le prompt caching ne réduit que la phase de prefilling. Il ne réduit pas la phase de décodage. Il apporte donc un gros gain quand le prompt est long et la réponse courte, et presque rien quand la réponse est longue, car l’essentiel du temps part dans la génération de tokens qui n’ont jamais figuré dans le cache. Voilà pourquoi le caching s’apparente à un repas gratuit en pratique, mais pas pour toutes les formes de requête.
+
+C’est pourquoi la comparaison des harnesses ne porte pas sur le modèle. Tous les harnesses envoient le même type de requête et consultent le même cache. Le harness décide de la stabilité du préfixe, et le moteur décide si ce préfixe stable figure déjà dans le cache pour être réutilisé.
+
+## L’économie du cache fait office de score
+
+Le prompt caching réduit la facture des tokens d’entrée, pas celle de sortie. Chez les deux grands fournisseurs, une lecture de cache coûte environ 10% du tarif d’entrée de base. Une écriture de cache coûte un peu plus cher : 1.25x.
+
+Les chiffres deviennent criants. Écrire un préfixe une fois et le lire une fois : environ 1.35x du coût d’entrée ordinaire, contre 2x pour traiter deux fois le même préfixe sans caching. Sur dix requêtes, une écriture et neuf lectures coûtent environ 2.15x, contre 10x sans cache.
+
+<NumberBand value="2.15x" note="contre 10x sans cache">
+  Le coût d’entrée de dix requêtes sur un même préfixe en cache.
+</NumberBand>
+
+Le harness qui maintient votre préfixe stable n’est donc pas un raffinement. Il fait la différence entre une facture d’entrée de 2x et de 10x sur une session longue. C’est pourquoi un harness peut afficher un score bien meilleur qu’un autre sur le même modèle : non parce que le modèle est plus rapide, mais parce qu’une plus grande part de chaque requête est servie depuis le cache.
+
+<LineFigure
+  title="Coût d’entrée d’un préfixe, en multiple d’une lecture sans cache"
+  description="Coût d’entrée en fonction du nombre de requêtes sur le même préfixe. Le coût sans cache passe de 1x à 10x sur dix requêtes. Le coût avec cache démarre à 1.25x et atteint 2.15x."
+  series={[
+    {
+      name: "Sans cache",
+      mark: "rose",
+      dashed: true,
+      endLabel: "10x",
+      points: [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6], [7, 7], [8, 8], [9, 9], [10, 10]],
+    },
+    {
+      name: "Avec cache",
+      mark: "lilac",
+      endLabel: "2.15x",
+      points: [[1, 1.25], [2, 1.35], [3, 1.45], [4, 1.55], [5, 1.65], [6, 1.75], [7, 1.85], [8, 1.95], [9, 2.05], [10, 2.15]],
+    },
+  ]}
+  xTicks={[1, 2, 4, 6, 8, 10]}
+  yTicks={[0, 2, 4, 6, 8, 10]}
+  yFormat={(value) => `${value}x`}
+  xLabel="Requêtes sur le même préfixe"
+  notes={[{ x: 6, y: 1.75, text: "une écriture à 1.25x,\npuis relectures à 0.1x", dx: -34, dy: -64 }]}
+  caption="Une écriture de cache à 1.25x, puis chaque relecture à 0.1x. La courbe avec cache s’aplatit. La courbe sans cache croît à chaque tour qui recalcule le même préfixe."
+/>
+
+Ces chiffres viennent des tarifs publiés par les fournisseurs eux-mêmes. Chez OpenAI, une lecture en cache bénéficie d’une remise allant jusqu’à 90% par rapport au tarif d’entrée sans cache, et une écriture de cache coûte 1.25x. Chez Anthropic, une lecture de cache coûte 0.1x et une écriture 1.25x. La forme est la même chez les deux.
+
+Le multiplicateur fait du préfixe un véritable levier. Un préfixe stable amortit son écriture dès la première relecture. La question n’est donc pas de savoir si le caching aide, mais quelle part de votre préfixe vous pouvez garder stable, et si vous pouvez vous permettre de le rallonger au-delà de ce que la session exigerait autrement.
+
+### Quand un préfixe plus long cesse d’être rentable
+
+Étendre un préfixe n’est pas toujours gratuit, car le contenu supplémentaire doit d’abord être écrit une fois dans le cache avant de pouvoir être lu à bas coût. OpenAI publie le point de croisement : la plus courte longueur de préfixe à partir de laquelle l’étendre à un cache de 1024 tokens devient moins cher que de le laisser court. Avec une lecture à 0.1x et une écriture à 1.25x, le point d’équilibre est
+
+$$L = 102.4 + \frac{1177.6}{N}$$
+
+où N est le nombre de requêtes qui réutilisent le préfixe. La réutilisation fait baisser le point de croisement.
+
+<LineFigure
+  title="Longueur de préfixe au point d’équilibre (tokens)"
+  description="Longueur de préfixe au point d’équilibre en fonction du nombre de requêtes qui réutilisent le préfixe, en échelle logarithmique. 691 tokens à 2 requêtes, 220 à 10, 114 à 100 et 103 à 1,963 requêtes. Le plancher est à 102.4 tokens."
+  xScale="log"
+  series={[
+    {
+      name: "Plus court préfixe dont l’extension à 1024 tokens devient moins chère",
+      mark: "lilac",
+      points: [[2, 691.2], [3, 494.9], [4, 396.8], [5, 337.9], [6, 298.7], [8, 249.6], [10, 220.2], [20, 161.3], [50, 125.9], [100, 114.2], [500, 104.8], [1963, 103]],
+    },
+  ]}
+  xTicks={[2, 10, 50, 100, 500, 2000]}
+  yTicks={[100, 300, 500, 700]}
+  xFormat={(value) => (value >= 1000 ? `${value / 1000}k` : String(value))}
+  xLabel="Requêtes qui réutilisent le préfixe"
+  reference={{ y: 102.4, label: "plancher de 102.4" }}
+  notes={[{ x: 10, y: 220.2, text: "221 tokens\nà 10 requêtes", dx: 26, dy: -74 }]}
+/>
+
+Sur dix requêtes, étendre un préfixe initial d’au moins 221 tokens jusqu’à 1024 tokens revient moins cher. À mesure que la réutilisation croît, le point de croisement s’approche de 102.4 tokens. Voilà pourquoi un harness qui maintient stable un prompt système immense gagne sur une session longue, alors qu’une session minuscule sans réutilisation ne voit jamais le retour sur investissement.
+
+Une réserve honnête : il n’existe aucun benchmark publié et réellement comparable qui mesure le taux de réussite du cache de prompts entre Claude Code, Codex, pi et opencode sur une même tâche. Le cache réside chez le fournisseur ; une comparaison équitable devrait donc figer le modèle, le prompt et le fournisseur, puis mesurer le taux de réussite et le coût par exécution. Personne ne publie cela. Ce qui est citable, ce sont les économies des fournisseurs ci-dessus, plus la stratégie de préfixe documentée de chaque harness. Le classement de cet article porte donc sur le mécanisme documenté et le coût qu’il produit, pas sur un score de taux de réussite mesuré.
+
+## Claude Code documente le préfixe
+
+Claude Code est l’exemple le plus parlant parce qu’il met la stratégie par écrit. Il ordonne chaque requête pour que le contenu qui change rarement vienne en premier :
+
+<Chain
+  title="Ordre des requêtes dans Claude Code : ce qui change le moins passe en premier"
+  steps={[
+    { label: "Prompt système", mark: "lilac", sub: "Instructions centrales,\ndéfinitions d’outils, style de sortie\nChangements : chargement des outils, mise à jour de la CLI" },
+    { label: "Contexte projet", mark: "blue", sub: "CLAUDE.md, mémoire automatique, règles\nChangements : début de session,\nclear ou compaction" },
+    { label: "Conversation", mark: "amber", sub: "Messages et résultats d’outils\nChangements : à chaque tour" },
+  ]}
+/>
+
+Un changement dans la couche de conversation laisse les deux premières couches en cache. Un changement dans le prompt système invalide tout, car tout le contenu ultérieur se retrouve derrière un préfixe différent. Le plan mode et le chargement de skills ajoutent leurs instructions comme messages de conversation, ce qui laisse le préfixe en cache intact.
+
+Deux réglages ne font pas partie du texte du prompt mais bien de la clé de cache : le modèle et le niveau d’effort. Changer l’un ou l’autre en cours de session transforme le prompt identique en préfixe entièrement nouveau. C’est le tour lent qui suit un changement de modèle. Le fast mode ajoute un en-tête de requête qui fait aussi partie de la clé, si bien que la première requête avec cet en-tête actif relit toute la conversation.
+
+<BlockRows
+  stacked
+  title="Claude Code : quatre tours"
+  description="Quatre tours dans Claude Code. Le tour 1 traite la requête entière. Les tours 2 et 3 lisent le préfixe inchangé depuis le cache et ne traitent que la nouvelle queue. Au tour 4, le modèle a été changé : tout est recalculé."
+  rows={[
+    { label: "Tour 1", note: "Pas encore de cache. La requête entière est traitée.", blocks: [{ text: "système", mark: "amber" }, { text: "projet", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Tour 2", note: "Le préfixe inchangé est lu depuis le cache.", blocks: [{ text: "système", mark: "lilac" }, { text: "projet", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Tour 3", note: "Seule la nouvelle queue est traitée.", blocks: [{ text: "système", mark: "lilac" }, { text: "projet", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "réponse 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
+    { label: "Tour 4 : changement de modèle", note: "Le modèle et le niveau d’effort font partie de la clé de cache. Tout est recalculé.", blocks: [{ text: "système", mark: "rose" }, { text: "projet", mark: "rose" }, { text: "msg 1", mark: "rose" }, { text: "réponse 1", mark: "rose" }, { text: "msg 2", mark: "rose" }, { text: "réponse 2", mark: "rose" }, { text: "msg 3", mark: "rose" }, { text: "msg 4", mark: "rose" }] },
+  ]}
+  legend={[
+    { label: "Lu depuis le cache", mark: "lilac" },
+    { label: "Nouveau", mark: "amber" },
+    { label: "Recalculé", mark: "rose" },
+  ]}
+/>
+
+### Ce qui invalide le cache
+
+Claude Code documente la liste complète des invalidations, ce qui s’approche le plus d’un manuel d’exploitation de la latence agentique. Chacun de ces éléments fait que la requête suivante rate une partie ou la totalité du cache, puis le reconstruit :
+
+- **Changer de modèle** : chaque modèle a son propre cache. Le même prompt devient un préfixe nouveau sur l’autre modèle. Claude Code demande confirmation du changement tant que le cache est encore chaud. Une fois le TTL expiré, il bascule sans demander.
+
+- **Changer le niveau d’effort** : l’effort fait partie de la clé de cache pour un même modèle.
+
+- **Activer ou désactiver le fast mode** : cela ajoute un en-tête qui fait partie de la clé.
+
+- **Connecter ou déconnecter un serveur MCP** : les définitions d’outils vivent dans le prompt système. Si le serveur charge des outils dans le préfixe, l’ensemble change et le cache s’invalide. Les deferred tools n’ajoutent que du contenu nouveau, ce qui préserve le cache.
+
+- **Refuser un outil en entier** : retirer un outil intégré du contexte change la couche du prompt système.
+
+- **Compacter la conversation** : le résumé remplace l’historique, donc la couche de conversation ne partage plus de préfixe avec l’ancienne. La requête de résumé réutilise le cache chaud, donc une compaction en pleine tâche ne coûte qu’une fraction de la taille du contexte. Compacter une session vieille de longtemps est le cas coûteux, car le cache a déjà expiré et tout l’historique est retraité.
+
+- **Mettre à jour Claude Code** : une nouvelle version change le prompt système ou les définitions d’outils, donc la première requête reconstruit depuis le début.
+
+Certaines actions semblent devoir invalider le cache et ne le font pas. Modifier des fichiers du dépôt ajoute une notice de changement de fichier au lieu de réécrire l’historique. Modifier CLAUDE.md en cours de session n’invalide pas le cache, mais la modification n’est pas appliquée pour autant avant le prochain clear, compact ou redémarrage. Changer de mode de permission est sans risque pour le cache, sauf le plan mode avec le réglage opusplan, qui change de modèle et constitue donc un changement de modèle. Rembobiner tronque la session vers un préfixe déjà en cache : la session lit donc l’entrée plus ancienne au lieu d’en construire une nouvelle.
+
+### Durée de vie du cache
+
+Les préfixes en cache expirent après une période d’inactivité, et chaque requête qui touche le cache remet le compteur à zéro. Le cache reste donc chaud tant que vous travaillez, et le premier tour au retour après une absence recalcule toute l’entrée.
+
+Claude Code choisit le TTL par catégorie de requêtes. Sur un abonnement Claude dans les limites du plan, la conversation principale obtient une heure et la plupart des requêtes auxiliaires cinq minutes. Avec une clé API, des crédits d’utilisation ou un fournisseur cloud, la conversation principale vaut cinq minutes par défaut. Vous pouvez fixer le TTL vous-même avec les réglages promptCacheTtl et subagentPromptCacheTtl ou leurs variables d’environnement.
+
+Le choix du TTL est un vrai arbitrage. Le TTL d’une heure maintient au chaud une session longue inactive, mais facture les écritures de cache à un tarif supérieur. Il se rentabilise quand vous quittez une session puis y revenez. Il coûte plus cher sur de courtes rafales qui n’atteignent jamais cinq minutes d’inactivité.
+
+Le TTL est le point où le coût du prefilling et la latence se rencontrent. Un échec de cache sur un prompt système long ne fait pas qu’augmenter la facture : il se paie aussi en latence de première réponse, car le préfixe partagé doit être recalculé avant que le modèle puisse commencer à générer. Anthropic documente un pattern de préchauffage pour les applications sensibles à la latence : envoyer une requête avec max_tokens fixé à 0 pour charger le prompt et écrire le cache, puis revenir sans générer. Cela supprime la pénalité de latence d’un échec de cache lors de la première interaction réelle et réduit le time-to-first-token. L’arbitrage est réel : la requête de préchauffage est une écriture de cache normale, donc elle facture une écriture si le préfixe n’est pas déjà en cache. Elle coûte aussi une vraie requête au fournisseur. C’est le même arbitrage qu’opencode v2 fait avec son warming en keep-alive.
+
+### Portée du cache
+
+En pratique, le cache est circonscrit à une machine et un répertoire. Le prompt système incorpore le répertoire de travail, la plateforme, le shell, la version de l’OS et les chemins de mémoire, si bien que deux sessions dans des répertoires différents construisent des préfixes différents et se ratent mutuellement. Les sessions parallèles dans le même répertoire se lisent mutuellement le cache. Le cache du fournisseur sous-jacent est plus large : il est isolé entre organisations et parfois entre workspaces, mais partagé entre deux requêtes quelconques avec le même modèle et le même préfixe.
+
+Cette portée explique un piège classique. Les worktrees d’un même dépôt ont chacun leur répertoire de travail, donc ils se ratent alors même que le dépôt est identique. Un sous-agent démarre sa propre conversation avec son propre prompt système et son propre jeu d’outils, donc sa première requête ne lit pas le cache du parent. Un fork hérite du parent à l’identique, donc lui le lit.
+
+### Vérifier le taux de réussite du cache
+
+La performance du cache se lit dans deux compteurs de tokens que l’API rapporte à chaque réponse. Claude Code les expose dans l’objet usage, lisible sur une statusline ou via /usage.
+
+- **cache_creation_input_tokens** : tokens écrits dans le cache à ce tour. Ils sont facturés au tarif d’écriture de cache.
+
+- **cache_read_input_tokens** : tokens servis depuis le cache à ce tour. Ils sont facturés à environ 10% du tarif d’entrée standard.
+
+Un rapport élevé entre lectures et créations signifie que le caching fonctionne. Si la création reste élevée de tour en tour, quelque chose change dans votre préfixe. C’est le diagnostic. La liste des invalidations ci-dessus indique quelle action en est la cause.
+
+Claude Code traite ce ratio comme un enjeu de niveau de service, pas comme une curiosité. L’équipe d’exploitation surveille le taux de réussite du cache comme un SLA interne et déclenche des alertes dessus, car quelques points de pourcentage de taux d’échec suffisent à changer sensiblement le coût et la latence sur une flotte de sessions agentiques. Voilà pourquoi le harness consacre tant d’efforts à garder le préfixe stable : à l’échelle où tourne Claude Code, un préfixe instable ne représente pas quelques centimes perdus, c’est une régression mesurable de latence et de coût. L’économie du fournisseur est la même pour tout le monde. La seule mission du harness est de maintenir le taux de réussite élevé.
+
+Pour un résumé par session, lancez /usage après la première réponse. Claude Code ajoute une ligne prompt-cache au bloc de session avec le taux de réussite, le nombre d’échecs et l’état actuel du cache. C’est le moyen le plus rapide de confirmer qu’un tour lent était un échec de cache, et non un modèle lent.
+
+## Codex s’en remet au fournisseur
+
+Codex prend l’extrême opposé. Il ne documente aucune stratégie d’ordonnancement du préfixe. Le caching est entièrement celui de l’automatic prompt caching d’OpenAI. L’intégralité du contexte rendu est mise en cache, et un préfixe en cache reste éligible pendant environ 30 minutes après la dernière écriture ou réutilisation. Les modèles plus anciens le conservent entre 5 et 10 minutes, voire jusqu’à une heure.
+
+<BlockRows
+  stacked
+  title="Codex : quatre tours"
+  description="Quatre tours dans Codex. Le prompt caching est activé par défaut. Les tours 2 et 3 lisent le préfixe correspondant depuis le cache. Au tour 4, les instructions ont changé : tout ce qui suit le changement est recalculé."
+  rows={[
+    { label: "Tour 1", note: "Le prompt caching d’OpenAI est activé par défaut.", blocks: [{ text: "instructions", mark: "amber" }, { text: "projet", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Tour 2", note: "L’intégralité du préfixe rendu doit correspondre pour réutiliser le cache.", blocks: [{ text: "instructions", mark: "lilac" }, { text: "projet", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Tour 3", note: "Un préfixe en cache reste éligible pendant environ 30 minutes.", blocks: [{ text: "instructions", mark: "lilac" }, { text: "projet", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "réponse 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
+    { label: "Tour 4 : instructions modifiées", note: "Un changement avant un breakpoint invalide tout ce qui le suit.", blocks: [{ text: "instructions", mark: "rose" }, { text: "projet", mark: "rose" }, { text: "msg 1", mark: "rose" }, { text: "réponse 1", mark: "rose" }, { text: "msg 2", mark: "rose" }, { text: "réponse 2", mark: "rose" }, { text: "msg 3", mark: "rose" }, { text: "msg 4", mark: "rose" }] },
+  ]}
+  legend={[
+    { label: "Lu depuis le cache", mark: "lilac" },
+    { label: "Nouveau", mark: "amber" },
+    { label: "Recalculé", mark: "rose" },
+  ]}
+/>
+
+Autrement dit, une longue pause vous coûte le cache, pas un changement de code. Il n’existe aucun étagement côté harness pour protéger le contexte système, donc le taux de réussite dépend presque entièrement de la forme de la session : la part du préfixe qui reste identique octet pour octet d’un tour à l’autre, et la brièveté des intervalles.
+
+Codex dépend aussi des autres contraintes du fournisseur. OpenAI met en cache l’état de machines individuelles, et le trafic au-delà d’environ 15 requêtes par minute peut déborder sur une autre machine. Une requête ne peut réutiliser un préfixe en cache que si elle atterrit sur une machine qui détient une entrée correspondante non expirée. À haute concurrence, le taux de réussite du cache ne dépend donc pas seulement d’un préfixe stable : il dépend aussi du routage. OpenAI expose une prompt cache key pour aider les requêtes au préfixe identique à atteindre la même machine, mais sans épinglage ni garantie de réussite en lecture. C’est le plafond pratique de ce qu’un agent peut contrôler de son propre taux de réussite.
+
+## pi compacte le préfixe
+
+pi traite le problème des sessions longues par la compaction. L’auto-compaction se déclenche quand le contexte estimé dépasse la fenêtre moins une réserve. La réserve par défaut est de 16,384 tokens et la fenêtre keep-recent par défaut de 20,000 tokens, toutes deux configurables dans les réglages.
+
+<BlockRows
+  stacked
+  title="pi : compaction"
+  description="Quatre tours dans pi. Les tours 2 et 3 réutilisent le préfixe à mesure que l’historique s’allonge. Au tour 4, la compaction reconstruit le préfixe en système, résumé et messages conservés."
+  rows={[
+    { label: "Tour 1", note: "Le caching est géré par le fournisseur.", blocks: [{ text: "système", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Tour 2", note: "L’historique ajouté réutilise le préfixe.", blocks: [{ text: "système", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Tour 3", note: "Le contexte croît vers la limite de la fenêtre.", blocks: [{ text: "système", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "réponse 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
+    { label: "Tour 4 : /compact", note: "Le préfixe est reconstruit à partir du résumé et des messages conservés. Les écritures de cache sont désactivées pour la requête de compaction.", blocks: [{ text: "système", mark: "lilac" }, { text: "résumé", mark: "amber" }, { text: "msgs conservés", mark: "amber" }] },
+  ]}
+  legend={[
+    { label: "Lu depuis le cache", mark: "lilac" },
+    { label: "Nouveau", mark: "amber" },
+    { label: "Recalculé", mark: "rose" },
+  ]}
+/>
+
+Il remonte depuis le message le plus récent jusqu’au seuil keep-recent, rassemble les messages plus anciens et génère un résumé structuré. Il reconstruit ensuite le contexte de la requête suivante comme système plus résumé plus les messages conservés à partir de la frontière. La requête de compaction elle-même est un prompt à usage unique, peu susceptible d’être réutilisé, donc là où le fournisseur le permet, pi désactive les écritures de cache sur cette requête.
+
+La compaction est un arbitrage assumé : elle produit un préfixe bien plus court, donc les requêtes suivantes sont facturées sur moins de tokens d’entrée, mais ce préfixe plus court ne partage pas de frontière avec l’ancien, si bien que le cache de la conversation repart de zéro. Le prompt système et tout contexte projet inchangé peuvent toujours toucher le cache.
+
+## opencode v2 préchauffe et compacte
+
+opencode v2 combine les deux idées. Le session warming envoie périodiquement des requêtes keep-alive au modèle pour préserver le cache de prompts côté fournisseur pendant vos pauses. Il est désactivé par défaut. Une fois activé, il envoie une requête de warming après quatre minutes d’inactivité, la répète tant que la session reste inactive, et s’arrête 30 minutes après la dernière requête hors warming.
+
+<BlockRows
+  stacked
+  title="opencode v2 : warming et compaction"
+  description="Quatre tours dans opencode v2. Le tour 2 réutilise le préfixe. Au tour 3, après quatre minutes d’inactivité, une requête de warming maintient le cache du fournisseur en vie. Au tour 4, l’auto-compaction reconstruit la requête depuis un checkpoint."
+  rows={[
+    { label: "Tour 1", note: "Le caching est géré par le fournisseur.", blocks: [{ text: "système", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Tour 2", note: "L’historique ajouté réutilise le préfixe.", blocks: [{ text: "système", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Tour 3 : inactif pendant 4 minutes", note: "Une requête de warming maintient le cache du fournisseur en vie. La réponse est écartée.", blocks: [{ text: "système", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "warming", mark: "amber" }] },
+    { label: "Tour 4 : auto-compaction", note: "Les requêtes se reconstruisent depuis le dernier checkpoint. Le préfixe repart de là.", blocks: [{ text: "système", mark: "lilac" }, { text: "checkpoint", mark: "amber" }, { text: "msgs récents", mark: "amber" }] },
+  ]}
+  legend={[
+    { label: "Lu depuis le cache", mark: "lilac" },
+    { label: "Nouveau", mark: "amber" },
+    { label: "Recalculé", mark: "rose" },
+  ]}
+/>
+
+La requête de warming est un no-op : le modèle reçoit l’ordre de ne rien faire et de répondre OK. Elle coûte une vraie requête au fournisseur, a donc un coût et consomme des rate limits. Son unique rôle est de maintenir en vie une entrée de cache éphémère à travers une pause.
+
+Quand le contexte finit par se remplir, l’auto-compaction remplace une partie plus ancienne de la session par un checkpoint. Le checkpoint contient un résumé structuré plus une queue sérialisée du contexte récent. Il se déclenche quand la taille estimée de la requête dépasse la limite de contexte moins le plus grand des tokens de sortie demandés ou d’un tampon. La v2 estime en sérialisant la requête en JSON et en comptant quatre caractères par token, puis reconstruit la requête depuis le dernier checkpoint plus les messages postérieurs et retente l’étape. La compaction est avec perte, mais elle ne supprime pas les messages durables antérieurs de la session.
+
+## Le harness gagne le taux de réussite
+
+Le fournisseur exécute le cache. Le harness décide de la stabilité de votre préfixe, donc de la fréquence à laquelle vos requêtes l’atteignent réellement. Claude Code documente la liste des invalidations, Codex s’en remet au fournisseur, et pi et opencode v2 reconstruisent un préfixe plus court à la compaction pour contenir la facture d’entrée.
+
+Quand un tour est lent, vérifiez le taux de réussite du cache avant d’accuser le modèle. Un tour lent est généralement un échec de cache de votre fait : un changement de modèle, une édition dans une couche qui change rarement, ou un intervalle assez long pour laisser le TTL expirer. Le remède consiste à garder le préfixe stable, pas à attendre un modèle plus rapide.
+
+---
+
+Je fais ce travail pour des équipes sous forme d’audit du coût et de la vitesse des LLM à prix fixe.\
+Détails : [audit du coût et de la vitesse des LLM](https://kamran.sh/audit?utm_source=saybackend&utm_medium=post&utm_campaign=audit).

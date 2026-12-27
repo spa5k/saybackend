@@ -1,0 +1,275 @@
+---
+title: "Usando o Factory Droid com assinaturas Claude Max e OpenAI Codex via CLIProxyAPI"
+seoTitle: "Factory Droid BYOK: Claude Max e Codex via CLIProxyAPI"
+description: "Use o Factory Droid BYOK com assinaturas Claude Max e Codex através do CLIProxyAPI, um proxy local de OAuth para chave de API: brew install, modelos e correções."
+date: "2026-05-07"
+slug: "cliproxyapi-factory-droid-byok"
+tags:
+  - "ai"
+  - "cli-tools"
+  - "developer-tools"
+  - "proxy"
+  - "openai"
+  - "anthropic"
+  - "factory-droid"
+  - "byok"
+  - "local-development"
+  - "devops"
+ogImage: "/images/cliproxyapi-factory-byok-og.png"
+faqs:
+  - question: "Posso usar o Factory Droid com uma assinatura Claude Max em vez de chaves de API?"
+    answer: "Sim. O Claude Max usa tokens OAuth, não chaves de API. O CLIProxyAPI roda um proxy local que aceita requisições com chave de API do Factory Droid e as converte em requisições autenticadas por OAuth para a API do Anthropic."
+  - question: "O CLIProxyAPI funciona com Claude e OpenAI Codex ao mesmo tempo?"
+    answer: "Sim. O CLIProxyAPI suporta OAuth do Claude Code, OAuth do Codex, Gemini CLI e mais pelo mesmo proxy. Ele roteia as requisições para o provedor certo com base no nome do modelo."
+  - question: "Por que recebo um BYOK Error 404 no Factory Droid?"
+    answer: "As causas mais comuns são: chave de API que não bate com a lista api-keys do seu proxy, sufixo /v1 ausente no baseUrl, usar o legado config.json em vez de settings.json, ou referenciar modelos não disponíveis no seu proxy."
+  - question: "Qual arquivo de configuração do Factory devo usar para modelos customizados?"
+    answer: "Use ~/.factory/settings.json com campos camelCase (customModels, baseUrl, apiKey). O legado ~/.factory/config.json com campos snake_case ainda funciona, mas o settings.json tem prioridade e suporta expansão de variáveis de ambiente."
+  - question: "Qual provider devo definir para modelos OpenAI no Factory BYOK?"
+    answer: 'Use "openai" para modelos GPT e "anthropic" para modelos Claude. O campo provider determina qual formato de API o Factory usa — OpenAI Responses API ou Anthropic Messages API.'
+---
+
+import Callout from "@/components/mdx/Callout";
+import { DecisionList } from "@/components/paper/Lists";
+
+## Por que você precisa disso
+
+O Factory Droid é uma ferramenta de codificação rápida e agent-native que embute IA no seu IDE, terminal, CLI, Slack e gerenciador de projetos. Mas ele espera chaves de API do Anthropic e do OpenAI -- enquanto as assinaturas Claude Max e OpenAI Codex usam tokens OAuth.
+
+**O CLIProxyAPI preenche essa lacuna.** Ele roda um proxy local que aceita requisições com chave de API do Factory Droid e as converte em requisições autenticadas por OAuth. Um único proxy cuida de Claude e Codex ao mesmo tempo.
+
+<Callout type="info">
+  Claude e Codex funcionam pelo mesmo proxy ao mesmo tempo. Troque de modelo no
+  Factory com `/model` -- sem precisar reiniciar.
+</Callout>
+
+## Instale o CLIProxyAPI
+
+No macOS, são duas linhas:
+
+```bash
+brew install cliproxyapi
+brew services start cliproxyapi
+```
+
+Isso sobe um proxy local em `http://localhost:8317` com rotação automática de tokens e pooling de credenciais.
+
+A configuração padrão fica em `$(brew --prefix)/etc/cliproxyapi.conf` (normalmente `/opt/homebrew/etc/cliproxyapi.conf` em máquinas Apple Silicon).
+
+## Autentique-se com Claude e Codex
+
+Faça login em cada provedor:
+
+```bash
+cliproxyapi login claude
+cliproxyapi login codex
+```
+
+Cada comando abre seu navegador para o OAuth. Os tokens são salvos em `~/.cli-proxy-api/` e o proxy os detecta automaticamente.
+
+## Verifique os modelos disponíveis
+
+Antes de configurar o Factory, veja o que seu proxy realmente serve. O que aparece depende dos provedores em que você fez login:
+
+```bash
+curl -s -H "Authorization: Bearer your-api-key-1" \
+  http://localhost:8317/v1/models | python3 -c \
+  "import sys,json; data=json.load(sys.stdin); \
+   [print(m['id']) for m in sorted(data['data'], key=lambda x: x['id'])]"
+```
+
+Adicione à configuração do Factory apenas os modelos que aparecerem nessa lista.
+
+## Configure o Factory Droid
+
+O Factory lê os modelos customizados do `~/.factory/settings.json`, dentro de um array `customModels`. Crie ou edite esse arquivo:
+
+<Callout type="info">
+  Use o `~/.factory/settings.json` com campos camelCase (`customModels`,
+  `baseUrl`, `apiKey`). O legado `~/.factory/config.json`, com campos snake_case
+  (`custom_models`, `base_url`, `api_key`), ainda funciona, mas tem prioridade
+  menor e não suporta expansão de variáveis de ambiente. Remova o `config.json`
+  se tiver os dois.
+</Callout>
+
+### Configuração mínima
+
+```json
+{
+  "customModels": [
+    {
+      "model": "claude-opus-4-7",
+      "displayName": "Claude Opus 4.7",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "gpt-5.5",
+      "displayName": "GPT-5.5",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "openai"
+    }
+  ]
+}
+```
+
+A `apiKey` precisa corresponder a uma das chaves da lista `api-keys` do seu proxy no `cliproxyapi.conf`. A configuração padrão vem com `your-api-key-1`, `your-api-key-2` e `your-api-key-3`. Você também pode usar sintaxe de variável de ambiente: `"apiKey": "${PROVIDER_API_KEY}"`.
+
+### Configuração completa com os modelos mais recentes
+
+Aqui está um `settings.json` completo com todos os modelos atuais do Claude e do OpenAI:
+
+```json
+{
+  "customModels": [
+    {
+      "model": "claude-opus-4-7",
+      "displayName": "Claude Opus 4.7",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "claude-sonnet-4-6",
+      "displayName": "Claude Sonnet 4.6",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "claude-opus-4-6",
+      "displayName": "Claude Opus 4.6",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "claude-haiku-4-5-20251001",
+      "displayName": "Claude Haiku 4.5",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "claude-sonnet-4-5-20250929",
+      "displayName": "Claude Sonnet 4.5",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "claude-opus-4-5-20251101",
+      "displayName": "Claude Opus 4.5",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "anthropic"
+    },
+    {
+      "model": "gpt-5.5",
+      "displayName": "GPT-5.5",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "openai"
+    },
+    {
+      "model": "gpt-5.4",
+      "displayName": "GPT-5.4",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "openai"
+    },
+    {
+      "model": "gpt-5.4-mini",
+      "displayName": "GPT-5.4 Mini",
+      "baseUrl": "http://localhost:8317/v1",
+      "apiKey": "your-api-key-1",
+      "provider": "openai"
+    }
+  ]
+}
+```
+
+## Tipos de provider
+
+O campo `provider` determina qual formato de API o Factory usa para falar com o proxy:
+
+<DecisionList
+  rows={[
+    { need: "Claude models", pick: "`anthropic`", why: "Anthropic Messages API (`/v1/messages`)" },
+    { need: "GPT models", pick: "`openai`", why: "OpenAI Responses API (`/v1/responses`)" },
+    { need: "OpenRouter, Ollama, vLLM, and others", pick: "`generic-chat-completion-api`", why: "OpenAI Chat Completions (`/v1/chat/completions`)" },
+  ]}
+/>
+
+O CLIProxyAPI suporta os três formatos e roteia pelo nome do modelo, independentemente do tipo de provider que o Factory usar.
+
+## Usando seus modelos
+
+O Factory detecta mudanças no `settings.json` automaticamente via file watching. Troque de modelo com:
+
+```
+/model
+```
+
+Seus modelos customizados aparecem em uma seção separada "Custom models". Escolha um e comece a codar.
+
+Para verificar se o proxy está respondendo corretamente:
+
+```bash
+# Claude
+curl -s -H "x-api-key: your-api-key-1" \
+  http://localhost:8317/v1/messages \
+  -H "Content-Type: application/json" \
+  -d '{"model":"claude-opus-4-7","messages":[{"role":"user","content":"hi"}],"max_tokens":10}'
+
+# OpenAI
+curl -s -H "Authorization: Bearer your-api-key-1" \
+  http://localhost:8317/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"max_tokens":10}'
+```
+
+## Atualizando para novos modelos
+
+Quando novos modelos do Claude ou do OpenAI forem lançados, você não precisa recompilar nem reinstalar nada:
+
+1. Garanta que o CLIProxyAPI está atualizado: `brew upgrade cliproxyapi`
+2. Reinicie o proxy: `brew services restart cliproxyapi`
+3. Confira os modelos disponíveis no endpoint `/v1/models`
+4. Adicione o novo modelo ao seu `settings.json`
+
+O Factory detecta as mudanças de configuração automaticamente -- sem precisar reiniciar o lado do Droid também.
+
+## Solução de problemas
+
+### "BYOK Error: 404"
+
+Verifique isto, nesta ordem:
+
+1. **O proxy está rodando?** -- `brew services list | grep cliproxyapi`
+2. **A chave de API corresponde?** -- A `apiKey` no `settings.json` precisa corresponder a uma entrada da lista `api-keys` do seu proxy no `cliproxyapi.conf`
+3. **O baseUrl tem /v1?** -- Deve ser `http://localhost:8317/v1`, não `http://localhost:8317`
+4. **O modelo está disponível?** -- Consulte `/v1/models` para verificar se o modelo existe no seu proxy
+5. **O arquivo de configuração está certo?** -- Use `settings.json` (camelCase), não o legado `config.json` (snake_case)
+6. **O provider está certo?** -- `anthropic` para Claude, `openai` para GPT
+
+### Token OAuth expirado
+
+Autentique-se novamente:
+
+```bash
+cliproxyapi login claude
+cliproxyapi login codex
+```
+
+Os tokens são salvos em `~/.cli-proxy-api/` e detectados automaticamente.
+
+### Modelo não aparece no seletor do Factory
+
+Confira a sintaxe JSON do `settings.json`. O Factory observa esse arquivo e deve detectar mudanças em segundos. Verifique se todos os campos obrigatórios estão presentes: `model`, `baseUrl`, `apiKey` e `provider`.
+
+### "Invalid API key" do proxy
+
+O proxy valida cada requisição contra a lista `api-keys` dele. Garanta que a `apiKey` na sua configuração do Factory corresponda exatamente. Se necessário, você pode editar a lista no `cliproxyapi.conf`.

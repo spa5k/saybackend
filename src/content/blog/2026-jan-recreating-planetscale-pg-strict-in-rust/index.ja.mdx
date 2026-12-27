@@ -1,0 +1,604 @@
+---
+title: "PlanetScale の pg_strict を Rust で再現する: 開発ログ"
+description: "PlanetScale の pg_strict を Rust でクローンした開発ログ: sqlparser の落とし穴、エグゼキュータのフック、そしてオーバーヘッドゼロの post_parse_analyze_hook ソリューション。"
+date: "2026-01-31"
+draft: false
+wip: false
+tags:
+  - "postgres"
+  - "postgresql"
+  - "database"
+  - "safety"
+  - "extension"
+  - "rust"
+  - "pgrx"
+  - "backend"
+  - "devops"
+faqs:
+  - question: "pg_strict とは何か（どんな問題を解決するのか）？"
+    answer: "pg_strict は PostgreSQL のための厳格化レイヤーで、危険な SQL パターンが本番環境に届くのを防ぐ助けをします。狙いは footgun（地雷）を事故になる前に早期に捕捉することです。"
+  - question: "なぜ sqlparser のようなライブラリで SQL をパースするだけではいけないのか？"
+    answer: "SQL のパースだけでは通常、不十分です: 解決済みのテーブル、型、クエリの書き換えといったコンテキストが失われます。Postgres 自身のパース/解析パイプラインにフックすれば、データベースと戦わずに検査の正確さを保てます。"
+  - question: "ここで post_parse_analyze_hook は何に使われているのか？"
+    answer: "Postgres がクエリのパースと解析を終えた後に実行されるため、完全に解決されたクエリツリーを検査できます。その結果、誤検出をはるかに少なくして厳密なルールを適用できます。"
+  - question: "このアプローチは本番環境で安全か？"
+    answer: "検査を高速、決定的、十分にテスト済みに保てば安全にできます。鍵は、フック内で重い計算を避けることと、明確なエラーメッセージで安全に失敗させることです。"
+  - question: "Rust で Postgres 拡張はどうビルドするのか？"
+    answer: "定番は `pgrx` です。拡張のビルドとパッケージングのための Rust バインディングとツール群を提供します。この記事では開発ログと主要な統合ポイントを解説します。"
+slug: recreating-planetscale-pg-strict-in-rust
+ogImage: "/images/pg-strict-og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+import { PgStrictPlayground } from "@/components/react/blog/pgstrict/PgStrictBlocks";
+import {
+  AttemptLadder,
+  ExtensionMap,
+  ModeGrid,
+  QueryPipeline,
+} from "@/components/react/blog/pgstrict/PgStrictFigures";
+import ImgCreateExtension from "./1-create-extension.png";
+import ImgConfig from "./2-config.png";
+import ImgTableState from "./3-table-state-with-rows.png";
+import ImgWarnConfig from "./4-setting-warn-config.png";
+import ImgWarnBehavior from "./5-delete-update-with-warn.png";
+import ImgOnBlocks from "./6-setting-on-update-erroring-out.png";
+import ImgValidUpdateWhere from "./7-valid-update-query-with-where.png";
+import ImgTxnSetLocalOff from "./8-transaction-turning-off.png";
+import ImgCtesWhere from "./9-ctes-with-where.png";
+
+## PlanetScale の pg_strict を Rust で再現する
+
+最近 PlanetScale が pg_strict 拡張を[ここ](https://x.com/PlanetScale/status/2011853851654275368)で公開しました。Rust での Postgres 拡張作成の経験が[uids-postgres](https://github.com/spa5k/uids-postgres)や[slugify-postgres](https://github.com/spa5k/slugify-postgres)にあったため、再現してオープンソースとして公開できるか試してみたくなりました。
+
+そこで、同じ名前の小さな Postgres 拡張を Rust で書きました: [pg_strict](https://github.com/spa5k/pg_strict)。目的は PlanetScale の拡張と同じです。WHERE 句のない UPDATE と DELETE ステートメントをブロックします。
+
+<Picture
+  src={ImgCreateExtension}
+  alt="psql の出力。CREATE EXTENSION pg_strict と、extname が pg_strict、extversion が 1.0.2 の pg_extension 行を表示している様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+_インストールは通常どおり `CREATE EXTENSION pg_strict;` の流れです。この記事の残りの部分は、危険なステートメントを Postgres のパイプラインの適切な段階で確実にブロックする方法についてです。_
+
+ビルドは素直に進むと思っていました。そうはいきませんでした。難しかったのは Rust コードではありません。Postgres のパイプラインの _正しい_ 段階と、_正しい_ パーサーを選ぶことでした。
+
+この記事は、この拡張の進化の詳細なログです: 素朴な文字列パースの概念実証から、Postgres 自身の解析フェーズへの深い統合まで。
+
+---
+
+## 問題
+
+この問題は、誰もが知っているでしょう？
+
+```sql
+UPDATE users SET status = 'inactive';
+DELETE FROM sessions;
+```
+
+これは有効な SQL であり、発生待ちのデータ事故です。拡張は次を目指します:
+
+- 重要な場面では、目立つようにブロックする
+- 有効にし続けられるくらいシンプルに保つ
+- Postgres にネイティブに馴染む（GUC、ロール、セッション）
+
+---
+
+## 前提知識: Postgres のクエリパイプラインとフック
+
+開発ログの前に、残りの判断を自明にしてくれたメンタルモデルを示します。Postgres はクエリを明確な段階に分けて処理し、`pgrx` を使えばそこにフックできます。
+
+<QueryPipeline
+  bleed
+  title="Postgres のクエリパイプラインと 2 つのフックポイント"
+  hooks={[
+    {
+      at: "Analyzer",
+      name: "post_parse_analyze_hook",
+      steps: ['解析は完了', '安全か？ いいえ: ブロック。はい: 継続。'],
+    },
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      steps: ['実行が始まる', '安全か？ いいえ: ブロック。はい: 継続。'],
+    },
+  ]}
+/>
+
+各段階が実際に何をくれるか:
+
+- **Parser**: 構文ツリーだけ。意味的な保証はない。
+
+- **Parse/Analyze**: `commandType`、`jointree`、`quals` を持つ本物の `Query` ツリー。これがクエリの _意図_ を表します。
+
+- 補足:
+  - `commandType`: UPDATE、DELETE など。
+  - `jointree`: FROM/JOIN のツリー（どのリレーションがスキャン/結合されるか）。
+  - `quals`: ブールフィルタ式のツリー（通常は `WHERE` 条件）。null ならフィルタは存在しない。
+
+- **Planner**: 実行向けに最適化されたプランツリー。
+
+- **Executor**: 行の処理と副作用。クエリが実際に走る場所です。
+
+この試行錯誤では、下（Executor）から上（Analyzer）へ移動していきました。
+
+<AttemptLadder />
+
+---
+
+## ステージ 0: 概念実証（Executor フック）
+
+まずは、そもそもクエリを横取りできることの確認だけをしたかったです。基本的な `ExecutorRun_hook` を設定しました。これは Postgres がプランの実行を始める直前に走ります。
+
+ここでの目的は単純です: SQL 文字列を見て、実行を止められるか？
+
+<QueryPipeline
+  title="ステージ 0: エグゼキュータに置いたフック"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "flawed",
+      steps: ['クエリのソーステキストを取り出す', 'UPDATE か DELETE か？', 'はい: 『見ているぞ』とログに出す'],
+    },
+  ]}
+/>
+
+これは動きました。`pgrx` のフックが正しく配線されていることを確認できました。次に必要なのは、その SQL 文字列を実際にパースして、`WHERE` 句があるかを見ることです。
+
+---
+
+## ステージ 1: Tree-sitter の試み（失敗）
+
+パースの最初の候補は **Tree-sitter** でした。モダンで速く、使ったこともあります。フック内で `tree-sitter-sql`（または Postgres 固有の文法）を取り込んで、文字列を解析しようとしました。
+
+<QueryPipeline
+  title="ステージ 1: フック内の tree-sitter"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "abandoned",
+      steps: ['SQL テキストを tree-sitter に渡す', 'ビルドとリンクの問題'],
+      result: "断念",
+    },
+  ]}
+/>
+
+ビルドスクリプトとリンクの問題と数時間格闘しました。世界トップクラスのパーサーを内蔵したデータベースエンジンの _内部_ で動いているのに、汎用パーサーを組み込むのは過剰に感じました。この道はすぐに断念しました。
+
+---
+
+## ステージ 2: `sqlparser` アプローチ（欠陥あり）
+
+次に、ネイティブな Rust クレートの `sqlparser` に向かいました。純粋な Rust で書かれた人気の SQL パーサーです。
+
+`ExecutorRun_hook` はそのまま使います。フック内で `QueryDesc.sourceText`（生の SQL 文字列）を取り出して `sqlparser` に渡しました。
+
+```rust
+impl QueryAnalyzer {
+    /// Return all UPDATE/DELETE operations that are missing a WHERE clause.
+    pub fn missing_where_operations(&self) -> Vec<Operation> {
+        let mut missing = Vec::new();
+
+        for stmt in &self.statements {
+            match stmt {
+                // Check UPDATE
+                Statement::Update { selection, .. } if selection.is_none() => {
+                    missing.push(Operation::Update);
+                }
+                // Check DELETE
+                Statement::Delete { selection, .. } if selection.is_none() => {
+                    missing.push(Operation::Delete);
+                }
+                _ => {}
+            }
+        }
+        missing
+    }
+}
+```
+
+<QueryPipeline
+  title="ステージ 2: フック内の sqlparser"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "flawed",
+      steps: ['sourceText を取り出す', 'sqlparser が再度パースする', '外部 AST を組み立てる', 'WHERE なし: クエリをブロック'],
+    },
+  ]}
+  note={{ at: "Parser", text: "Postgres はここですでにパース済み" }}
+/>
+
+### なぜ失敗したのか
+
+Rust コードはきれいでしたが、**sqlparser は Postgres ではありません**。
+
+1.  **方言のずれ:** `sqlparser` は近似です。有効な Postgres クエリ（複雑な `UPDATE ... FROM` や特定のキャスト構文など）は Rust 側でパースに失敗することが多く、完全に有効な SQL で拡張がエラーになりました。
+2.  **二重パース:** すべてのクエリ文字列を CPU に 2 回パースさせていました。Postgres が実行のために 1 回、私が検査のために 1 回です。
+
+外部パーサーを使い続ける限り、100% の互換性には決して届かないと気づきました。
+
+---
+
+## ステージ 3: Postgres 自身のパーサーを使う（ロジックは正しいが、フェーズが違う）
+
+方言のずれを解決するため、`sqlparser` を `pg_parse_query` に置き換えました。Postgres が内部で使っている C 関数そのものです。
+
+まだ **Executor** フェーズでした。FFI 境界を越えてパニックを安全に処理するため、unsafe な C 関数を `PgTryBuilder` で包みました。
+
+```rust
+impl QueryAnalyzer {
+    pub fn new(query_string: &str) -> Result<Self, Box<PgSqlErrorCode>> {
+        let c_query = CString::new(query_string)
+            .map_err(|_| Box::new(PgSqlErrorCode::ERRCODE_WARNING))?;
+
+        // Wrap the C call in a try-block to catch Postgres errors
+        PgTryBuilder::new(|| {
+            memcx::current_context(|_mcx| unsafe {
+                // The Source of Truth: Postgres' own parser
+                let raw_list = pg_sys::pg_parse_query(c_query.as_ptr());
+                collect_parsed_statements(raw_list)
+            })
+        })
+        .execute()?
+    }
+}
+```
+
+これで **正しさ** は解決しました。`DELETE ... USING` や複雑な CTE といったエッジケースも、唯一の正しい情報源である Postgres のパーサーを使っているため、完璧に処理されます。
+
+**しかし非効率でした。**
+
+<QueryPipeline
+  title="ステージ 3: Postgres のパーサー、しかし間違ったフェーズで"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "slow",
+      steps: ['クエリを再度パースする', 'WHERE 句を確認する', 'クエリをブロックする'],
+      result: "正しいが、各クエリを 2 回パースしている",
+    },
+  ]}
+  note={{ at: "Parser", text: "1 回目のパース" }}
+/>
+
+私は SQL 文字列を受け取り、Postgres にパースを頼んでいました……Postgres がパースを終えた直後に。
+
+---
+
+## ステージ 4: パース時点での強制（「正しい」やり方）
+
+パイプラインの「左」に移動する必要があると気づきました。文字列を再パースすべきではなく、Postgres がすでにやった仕事を見るべきです。
+
+`ExecutorRun_hook` から `post_parse_analyze_hook` に切り替えました。このフックは、Postgres が SQL をパースして意味論（テーブルの存在など）を検証した後、プランナーが走る前に発火します。
+
+決定的なのは、`Query` 構造体——クエリの意味ツリー——にアクセスできることです。
+
+### フック本体
+
+フックのシグネチャはよりきれいです。文字列を取り出すことも、パースのためのメモリコンテキスト管理も不要です。ポインタを見るだけです:
+
+```rust
+#[pg_guard]
+unsafe extern "C-unwind" fn pg_strict_post_parse_analyze_hook(
+    pstate: *mut pg_sys::ParseState,
+    query: *mut pg_sys::Query,
+    jstate: *mut pg_sys::JumbleState,
+) {
+    // 1. Run the previous hook (standard chaining pattern)
+    if let Some(prev_hook) = unsafe { PREV_POST_PARSE_ANALYZE_HOOK } {
+        unsafe { prev_hook(pstate, query, jstate) };
+    }
+
+    // 2. Run our check on the prepared Query tree
+    unsafe { check_query_strictness_from_query(query) };
+}
+```
+
+"WHERE" という語を探したり `RawStmt` ノードを調べたりして WHERE 句の有無を推測する必要は、もうありません。Postgres がすでに `jointree` へ正規化しています。
+
+`jointree->quals` が null でなければ、フィルタが存在します。それだけの話です。
+
+```rust
+unsafe fn analyzed_query_operation(query: *mut pg_sys::Query) -> Option<(Operation, bool)> {
+    if query.is_null() {
+        return None;
+    }
+
+    // 1. Check the command type (UPDATE, DELETE, etc.)
+    let command_type = unsafe { (*query).commandType };
+    let operation = match command_type {
+        pg_sys::CmdType::CMD_UPDATE => Operation::Update,
+        pg_sys::CmdType::CMD_DELETE => Operation::Delete,
+        _ => return None,
+    };
+
+    // 2. Check the Join Tree for qualifications (WHERE clause)
+    let jointree = unsafe { (*query).jointree };
+    let has_where = if jointree.is_null() {
+        false
+    } else {
+        // "quals" contains the expression tree for the WHERE clause
+        unsafe { !(*jointree).quals.is_null() }
+    };
+
+    Some((operation, has_where))
+}
+```
+
+このアプローチのパースのオーバーヘッドは **ゼロ** です。すでに存在するメモリ構造からいくつかのポインタを読むだけです。
+
+### デモ: CTE と「WHERE」とみなされるもの
+
+検査は解析済みの `Query` ツリーに基づくため、見ているのは実際の `UPDATE`/`DELETE` 上のトップレベルの条件（`jointree->quals`）だけです。
+
+つまり、CTE 内の `WHERE` 句は **カウントされません**。UPDATE 側の `WHERE ... IN (SELECT ...)` は **カウントされます**。
+
+<Picture
+  src={ImgCtesWhere}
+  alt="psql の出力。CTE と WHERE id IN (SELECT ...) を使う UPDATE は成功し、トップレベルの WHERE のない UPDATE は、CTE に WHERE 句があってもブロックされる様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<QueryPipeline
+  title="ステージ 4: パース時点での強制"
+  hooks={[
+    {
+      at: "Analyzer",
+      name: "post_parse_analyze_hook",
+      verdict: "correct",
+      steps: ['クエリツリーを読む', 'WHERE なし: ブロック。WHERE あり: 継続。'],
+      result: "パースは 1 回だけ",
+    },
+  ]}
+/>
+
+---
+
+## ステージ 5: GUC による設定
+
+コアロジックが固まったところで、PlanetScale の挙動に合わせて拡張を設定可能にする必要がありました。ユーザーはロール単位やトランザクション単位で、この機能をオン/オフできなければなりません。
+
+**GUC**（Grand Unified Configuration）——Postgres のネイティブな設定システムを使いました。
+
+### 実際にどう見えるか（psql）
+
+まず、拡張の現在の設定を確認します:
+
+<Picture
+  src={ImgConfig}
+  alt="psql の出力。SELECT * FROM pg_strict_config() が require_where_on_update=off と require_where_on_delete=off を返し、その後 require_where_on_update を on に設定して更新後の設定を表示している様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+以下の例で使ったテーブルの状態です（出力の行数が読めるよう、先に出しておきます）:
+
+<Picture
+  src={ImgTableState}
+  alt="psql の出力。select count(*) from sessions が 300000、select count(*) from users が 100000 と表示されている様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+#### warn モード
+
+`warn` では、拡張は警告をログに出しますが、ステートメントの実行は許可します:
+
+<Picture
+  src={ImgWarnConfig}
+  alt="psql の出力。pg_strict.require_where_on_update と pg_strict.require_where_on_delete を warn に設定し、その後 pg_strict_config() を選択して両方が warn になっている様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={ImgWarnBehavior}
+  alt="psql の出力。UPDATE users SET status='inactive' と DELETE FROM sessions の両方が、WHERE がないことについての pg_strict 警告を出した後、実行されて 100000 行と 300000 行に影響している様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+#### on モード
+
+`on` では、拡張は危険なステートメントをエラーでブロックします:
+
+<Picture
+  src={ImgOnBlocks}
+  alt="psql の出力。pg_strict.require_where_on_update と require_where_on_delete が on に設定され、その後 WHERE のない UPDATE と WHERE のない DELETE が、WHERE 句がないことを示す pg_strict のメッセージで両方ともエラーになる様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+そして `WHERE` をちゃんと付けた場合は、クエリは通常どおり実行されます:
+
+<Picture
+  src={ImgValidUpdateWhere}
+  alt="psql の出力。複数行の UPDATE users ... WHERE last_login < now() - interval '180 days' が成功し、UPDATE 99821 と報告している様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+### pgrx で GUC を実装する
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, pgrx::PostgresGucEnum)]
+pub enum StrictMode {
+    Off,
+    Warn,
+    On,
+}
+
+static mut REQUIRE_WHERE_ON_UPDATE_MODE: Option<GucSetting<StrictMode>> = None;
+static mut REQUIRE_WHERE_ON_DELETE_MODE: Option<GucSetting<StrictMode>> = None;
+
+pub fn init_gucs() {
+    unsafe {
+        // Define the GUCs so they appear in postgresql.conf / SET commands
+        GucRegistry::define_enum_guc(
+            cstr(b"pg_strict.require_where_on_update\0"),
+            /* ... description ... */
+            &mut REQUIRE_WHERE_ON_UPDATE_MODE,
+            GucContext::Userset,
+            GucFlags::default(),
+        );
+        // ... same for delete ...
+    }
+}
+```
+
+これで拡張の動作フローは次のようになります:
+
+<ModeGrid />
+
+<PgStrictPlayground client:load />
+
+これにより強力なワークフローが可能になります:
+
+- `ALTER ROLE app_user SET pg_strict.require_where_on_delete = 'on'`（アプリの安全化）
+- `SET LOCAL pg_strict.require_where_on_delete = 'off'`（特定のマイグレーションでの上書き）
+
+「1 トランザクションだけ上書き」パターンの実際の動作です:
+
+<Picture
+  src={ImgTxnSetLocalOff}
+  alt="psql の出力。BEGIN、SET LOCAL pg_strict.require_where_on_delete='off'、トランザクション内で DELETE FROM sessions が許可された後、ROLLBACK している様子"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+---
+
+## 最終的なアーキテクチャ
+
+アーキテクチャは意図的にシンプルです:
+
+- **lib.rs**: エントリーポイント。
+- **guc.rs**: 設定を管理します。
+- **hooks.rs**: `Query` ツリーを読む `post_parse_analyze_hook`。
+- **analyzer.rs**: Postgres 内部を包む安全なラッパーを置きます（主に、フル DB を起動せずにロジックをユニットテストするのに使用）。
+
+<ExtensionMap />
+
+---
+
+## `pg_strict` のインストール
+
+自分で拡張を試したい人のために、最短のインストール方法を示します。
+
+### 方法 1: ビルド済みバイナリ（推奨）
+
+ビルド済みバイナリは `pg_strict` の GitHub Releases ページで **Linux (x86_64)** 向けに提供されています。PostgreSQL のメジャーバージョンに合うアーカイブをダウンロードして展開し、拡張のファイルを Postgres の拡張ディレクトリへコピーします:
+
+```bash
+# PostgreSQL 15 (example)
+wget https://github.com/spa5k/pg_strict/releases/download/v1.0.1/pg_strict-1.0.0-pg15-linux-x86_64.tar.gz
+tar -xzf pg_strict-1.0.0-pg15-linux-x86_64.tar.gz
+
+sudo cp pg_strict.so "$(pg_config --libdir)/"
+sudo cp pg_strict.control "$(pg_config --sharedir)/extension/"
+sudo cp pg_strict--*.sql "$(pg_config --sharedir)/extension/"
+```
+
+そして、データベースで有効化します:
+
+```sql
+CREATE EXTENSION pg_strict;
+```
+
+### 方法 2: ソースからビルド
+
+前提条件:
+
+- Rust の nightly ツールチェーン
+- `cargo-pgrx`（README では `0.16.1`）
+- 標準的な PostgreSQL のビルド依存（`libclang` を含む）
+
+ビルド:
+
+```bash
+cargo install cargo-pgrx --version 0.16.1 --locked
+cargo pgrx init
+
+# pick one: pg13 / pg14 / pg15 / pg16 / pg17 / pg18
+cargo build --no-default-features --features pg15
+```
+
+macOS では次が必要な場合があります:
+
+```bash
+export BINDGEN_EXTRA_CLANG_ARGS="-isystem $(xcrun --sdk macosx --show-sdk-path)/usr/include"
+```
+
+ビルドした拡張をインストールします:
+
+```bash
+PG_LIB="$(pg_config --libdir)"
+PG_SHARE="$(pg_config --sharedir)"
+
+# Linux
+sudo cp target/debug/libpg_strict.so "$PG_LIB/"
+
+# macOS
+sudo cp target/debug/libpg_strict.dylib "$PG_LIB/"
+
+sudo cp pg_strict.control "$PG_SHARE/extension/"
+sudo cp pg_strict--*.sql "$PG_SHARE/extension/"
+```
+
+有効化します:
+
+```sql
+CREATE EXTENSION pg_strict;
+```
+
+### 動作確認
+
+```sql
+SELECT * FROM pg_extension WHERE extname = 'pg_strict';
+SELECT pg_strict_version();
+SELECT * FROM pg_strict_config();
+```
+
+## 次にやるときはこうする
+
+- **最初から内部パーサーを信頼する:** それ以外のパーサーは互換性への課税です。
+- **データの形でフックを選ぶ:** クエリの意図を理解する必要があれば `parse/analyze` を選びます。実行統計だけが必要なら `Executor` で構いません。
+- **フェイルクローズドにする:** パースも解析もできない場合は、クエリをブロックします。
+
+## 自分の拡張を作っている人のために
+
+これは私が今守っている、蒸留されたチェックリストです:
+
+1.  便利さではなく、_必要なデータ_ に基づいてフックを決める。
+2.  SQL テキストを再パースする代わりに、Postgres 自身のパーサーを使う。
+3.  unsafe なコードは小さく、局所的に保つ。
+4.  GUC を使い、拡張がネイティブに感じられるようにする。
+5.  おもちゃの例だけでなく、実際の SQL（CTE、JOIN、RETURNING）を題材にテストを書く。
+6.  PGRX には優れたドキュメントと例が豊富にあり、拡張を作るために必要なフックや関数がそろっています。
+
+これで話は全部です。`pg_strict` は意図的に小さく作っていますが、そこに至る道のりで、Postgres が内部で実際にどう動いているかを学びました。自分で拡張を書くなら、私がたどり着いた地点から始めてみてください。
+
+---
+
+## GitHub
+
+<GitHubRepoCard
+  repo="spa5k/pg_strict"
+  title="spa5k/pg_strict"
+  description="WHERE 句のない UPDATE/DELETE をブロックする Postgres の厳格化レイヤー。"
+/>
+
+この拡張が、チームのうっかりテーブル全体への UPDATE や DELETE の防止に役立ったなら、GitHub のスターをいただけると大きな助けになります。
+
+## 参考文献
+
+[PlanetScale の pg_strict ドキュメント](https://planetscale.com/docs/postgres/extensions/pg_strict)

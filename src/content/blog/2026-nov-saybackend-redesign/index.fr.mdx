@@ -1,0 +1,172 @@
+---
+title: "SayBackend, redessiné : papier, feutre et stylo"
+seoTitle: "Refonte de SayBackend : papier, feutre et stylo"
+description: "Le nouveau look de SayBackend : des figures dessinées en SVG brut avec un seul filtre, aucune bibliothèque de graphiques, une couleur par sujet, et une carte de partage faite à la main pour chaque article."
+date: "2026-11-20"
+slug: "saybackend-redesign-paper-marker-pen"
+ogImage: "/images/2026-redesign-og.png"
+tags:
+  - "changelog"
+  - "design"
+  - "svg"
+  - "css"
+  - "cloudflare-workers"
+---
+
+import { NumberBand } from "@/components/paper/NumberBand";
+import {
+  FooterBand,
+  MarkerEdge,
+  SceneBand,
+  SceneWall,
+  SubjectColours,
+  ThreeLayers,
+} from "@/components/react/blog/redesign/RedesignFigures";
+
+Le site était devenu un mur de texte avec des graphiques ressemblant à n'importe quel autre tableau de bord. Je voulais une page qui se lit comme mon propre carnet : peu de texte, de grands chiffres, et des dessins qui montrent comment une chose fonctionne.
+
+Cet article est le changelog de cette refonte, et les notes sur sa construction.
+
+## Trois couches
+
+Chaque page et chaque figure est faite des mêmes trois couches. **Papier** est le fond chaud, avec de pâles signes « + » là où un dessin se pose. **Feutre** est chaque forme remplie : une teinte plate et claire au bord irrégulier. **Stylo** est la partie qui est à moi : une note manuscrite, une flèche, un cercle autour d'un chiffre.
+
+<ThreeLayers />
+
+La limite sur la couche stylo compte le plus. Une figure reçoit une note, et la note pointe le résultat. Avec deux notes, le lecteur ne sait plus où regarder.
+
+## Un seul filtre fait le feutre
+
+Je n'ai pas dessiné de formes irrégulières. Chaque forme est un `rect` ou un `path` SVG normal, et un seul filtre donne à toutes l'aspect feutre.
+
+<MarkerEdge />
+
+Le filtre applique le bruit deux fois. Le bruit fin devient un masque alpha qui retire un peu d'encre au remplissage, si bien que la teinte n'est pas plate. Le bruit grossier déplace ensuite les pixels d'une petite distance, si bien qu'un bord droit n'est plus droit.
+
+```xml
+<filter id="pp-marker" x="-6%" y="-6%" width="112%" height="112%">
+  <!-- 1. fine grain: take a little ink out of the fill -->
+  <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="grain" />
+  <feColorMatrix in="grain" type="luminanceToAlpha" result="alpha" />
+  <feComposite in="SourceGraphic" in2="alpha" operator="arithmetic"
+    k1="0" k2="1" k3="-.15" k4="0" result="inked" />
+  <!-- 2. coarse noise: move the pixels, so the edge is rough -->
+  <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="warp" />
+  <feDisplacementMap in="inked" in2="warp" scale="2.8"
+    xChannelSelector="R" yChannelSelector="G" />
+</filter>
+```
+
+Le shell du site rend ce filtre une seule fois. Une forme l'active avec `filter="url(#pp-marker)"`. Les seeds sont fixés, si bien qu'une figure se montre identique à chaque chargement et dans chaque carte de partage.
+
+## Aucune bibliothèque de graphiques
+
+<NumberBand value="7" note="and no new one added">
+  paquets de graphiques et de diagrammes supprimés. Chaque figure est désormais un petit composant React qui renvoie du SVG.
+</NumberBand>
+
+Les anciens articles utilisaient quatre bibliothèques de graphiques et de diagrammes différentes, et chacune apportait son propre look. J'ai retiré `recharts`, `chart.js` avec son wrapper React et son adaptateur de dates, `@tanstack/charts`, `@xyflow/react` et `d3-scale`.
+
+À leur place, il y a un petit ensemble de composants de figures : barres avant/après, barres classées, barre segmentée, figure en lignes, matrice de points, rangées de blocs. Quand aucune ne convient, l'article reçoit son propre dessin. C'est le cas normal pour un mécanisme, et les figures de cet article sont des dessins de ce type.
+
+Une règle décide de ce que je dessine. La figure doit montrer le mécanisme de l'article : ce qui est réutilisé, où s'exécute le hook, où le texte est coupé. Un dessin qui conviendrait à n'importe quel article est le mauvais dessin.
+
+## Une couleur par sujet
+
+Un article tient sa couleur de ses tags. La couleur suit ensuite l'article jusqu'à la page d'accueil, les listes d'articles, le hero et la carte de partage.
+
+<SubjectColours />
+
+Dans une figure, les couleurs ont un second rôle. Le sable est la base de référence : « avant », ou « le reste ». Une teinte est le sujet. Une seconde teinte n'apparaît que si la figure a un second sujet.
+
+## La page d'accueil
+
+La page d'accueil a trois parties. L'article le plus récent ouvre la marche, avec son dessin. En dessous se trouve une grille de tuiles, où chaque tuile montre le dessin de son article. En dernier vient une timeline : un carré par article sur une ligne dessinée, à la couleur de son sujet.
+
+Le dessin d'une tuile est le dessin hero de l'article, recadré par son `viewBox`. Je garde un recadrage par dessin dans une table, parce qu'un recadrage unique en gâchait la plupart.
+
+## Des cartes de partage faites à la main
+
+Chaque article a sa propre carte de partage. Une carte est un fichier HTML de 1200 × 630, avec un titre court écrit pour la carte et un dessin du mécanisme de l'article. Une feuille de style partagée contient la mise en page et les polices.
+
+J'ai essayé un script qui produisait des cartes à la chaîne à partir des données des articles. Toutes les cartes sortaient identiques, alors je l'ai supprimé. Maintenant, j'écris chaque carte, et headless Chrome l'exporte :
+
+```sh
+chrome --headless=new --hide-scrollbars --allow-file-access-from-files \
+  --window-size=1200,630 \
+  --screenshot=public/images/my-post-og.png \
+  "file://$PWD/design/og/my-post-og.html"
+```
+
+Pour cette refonte, j'ai migré les 19 cartes vers le nouveau papier et les nouvelles couleurs, puis je les ai exportées à nouveau.
+
+## Des commentaires assortis
+
+Les commentaires tournent sur giscus, qui s'affiche dans une frame sur une autre origine. Ses thèmes standard ressemblaient à un site différent, alors j'ai écrit deux thèmes, clair et sombre, à partir des mêmes tokens de couleur.
+
+giscus charge un thème personnalisé comme feuille de style avec CORS. Un fichier statique n'a pas cet en-tête ici, alors le Worker devant le site renvoie les deux fichiers :
+
+```ts
+const giscusTheme = giscusThemes.get(pathname)
+if (giscusTheme) {
+  return new Response(giscusTheme, {
+    headers: {
+      'Content-Type': 'text/css; charset=utf-8',
+      'Access-Control-Allow-Origin': 'https://giscus.app',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  })
+}
+```
+
+Quand le lecteur change le thème du site, la page envoie à la frame un message `setConfig` avec l'autre feuille de style.
+
+## Un en-tête qui bouge
+
+Chaque article a son propre dessin au trait dans son en-tête. Le dessin montre le mécanisme de l'article, et il bouge. Voici celui du haut de cette page : des lignes droites deviennent des lignes dessinées à la main.
+
+<SceneBand slug="saybackend-redesign-paper-marker-pen" caption="Move the pointer across the drawing. It moves the point where the lines change." />
+
+Un dessin est une fonction. Elle prend le temps et la position du pointeur, et renvoie une liste de paths SVG.
+
+```ts
+type Shape = { d: string; k: ShapeKind; c?: MarkName }
+type Scene = (time: number, pointer: number | null) => Array<Shape>
+```
+
+Le serveur appelle la fonction avec le temps zéro et envoie cette frame en SVG brut, si bien que le dessin est présent avant tout script. Dans le navigateur, une boucle appelle la fonction 30 fois par seconde et ne change que le `d` de chaque path. Aucun élément n'est ajouté ni retiré.
+
+Trois règles le gardent discret. Un dessin ne bouge que tant qu'il est à l'écran. Il reste immobile pour un lecteur qui a coupé les animations. Et il n'a pas de texte, donc il ne rivalise jamais avec le titre.
+
+<SceneWall />
+
+Ces lignes sont du stylo, pas du feutre. Elles ne passent pas par le filtre, donc elles coûtent peu à déplacer.
+
+## Un pied de page qui change
+
+Le pied de page a un dessin lui aussi. Sur un article, c'est le dessin de l'en-tête, si bien que la page se termine là où elle a commencé. Sur chaque autre page, c'est l'un de trois dessins au trait : des lignes qui se rejoignent en une seule, des crêtes, ou des contours. Le path de la page choisit le dessin, si bien qu'une page donnée montre toujours le même.
+
+<FooterBand />
+
+## Inspirations
+
+Ce look n'est pas né de rien. Trois sites ont fixé la direction.
+
+- [vincent.build](https://vincent.build/openclaw-ci-cost-reduction/). Un article de ce site m'a montré combien de peu de texte un article technique peut se contenter, et combien de place un grand en-tête peut occuper.
+- [Le site d'Armin Ronacher](https://ronacher.eu/). Il est net et silencieux, et rien sur la page n'y est pour décorer.
+- Les pages de recherche d'Anthropic, comme l'[Economic Index](https://www.anthropic.com/economic-index) et [Teaching AI to build scientific models](https://www.anthropic.com/research/teaching-ai-to-build-scientific-models). Leurs diagrammes sont plats et légers, certaines figures occupent toute la largeur de la page, et les en-têtes bougent un peu.
+
+Ma première version ressemblait trop aux pages d'Anthropic. Alors j'ai changé le papier, les couleurs et le trait jusqu'à ce que la page soit la mienne : le stylo est devenu noir, les teintes se sont éclaircies, et chaque article a reçu son propre dessin.
+
+## Références
+
+- [`feTurbulence`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feTurbulence) et [`feDisplacementMap`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feDisplacementMap) sur MDN, les deux primitives de filtre derrière le bord feutré.
+- [L'usage avancé de giscus](https://github.com/giscus/giscus/blob/main/ADVANCED-USAGE.md), pour les thèmes personnalisés et le message `setConfig`.
+
+## Limites
+
+- Une figure sur un téléphone garde sa pleine taille et défile latéralement. J'ai choisi cela plutôt que des étiquettes minuscules que personne ne peut lire.
+- La frame des commentaires utilise les polices du système. Les polices du site ne se chargent pas à l'intérieur.
+- Le bord irrégulier est un filtre, et un filtre se réexécute chaque fois que sa forme change. Donc aucune forme ne bouge à l'intérieur du filtre. Une figure feutre apparaît en fondu comme une seule couche, et seules les lignes au stylo bougent.
+
+Les règles de tout cela sont dans le dépôt, sous la forme d'un court guide de design à côté du code, pour que le prochain article parte de la même page.

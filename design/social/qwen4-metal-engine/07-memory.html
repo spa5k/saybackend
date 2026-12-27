@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>07-memory</title>
+<link rel="stylesheet" href="social.css" />
+<body class="wide h675">
+<svg width="0" height="0" style="position: absolute"><defs>
+  <filter id="marker" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.15" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="rule" x="-2%" y="-2%" width="104%" height="104%">
+    <feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="5" result="w" />
+    <feDisplacementMap in="SourceGraphic" in2="w" scale="1.6" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="pline" x="-3%" y="-10%" width="106%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="2" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.1" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="6" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <pattern id="plus" width="44" height="44" patternUnits="userSpaceOnUse">
+    <path d="M22 18v8M18 22h8" stroke="#141413" stroke-opacity=".13" fill="none" />
+  </pattern>
+  <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M1 1L9 5L1 9" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round" />
+  </marker>
+</defs></svg>
+<svg class="paper" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="url(#plus)" /></svg>
+<div class="brand"><svg viewBox="2 2 44 44"><path fill="#141413" d="M6 6 43 3 42.78 11.66 18.24 13.38 18.66 19.36 42.62 17.69 42 42 5 45 5.22 36.34 29.76 34.62 29.34 28.64 5.38 30.31Z" /></svg>SayBackend</div>
+<h1><b>Past 128k tokens,</b> the cache used to peak at 33 GB. Now <span class="circled">22<svg viewBox="0 0 200 100" preserveAspectRatio="none"><path d="M12 56C6 26 44 7 104 8C162 9 196 26 193 54C190 82 148 95 94 93C42 91 9 78 9 50C9 32 24 17 52 11" /></svg></span></h1>
+<svg class="art" viewBox="0 0 1056 310"><path class="grid" d="M64 174.66666666666669H700" /><path class="grid" d="M64 99.33333333333334H700" /><path class="grid" d="M64 24H700" /><path class="axis" d="M64 250H700" /><text x="54" y="256" text-anchor="end" class="dim">0</text><text x="54" y="180.66666666666669" text-anchor="end" class="dim">12</text><text x="54" y="105.33333333333334" text-anchor="end" class="dim">24</text><text x="54" y="30" text-anchor="end" class="dim">36</text><text x="191.2" y="276" text-anchor="middle" class="dim">50k</text><text x="318.4" y="276" text-anchor="middle" class="dim">100k</text><text x="445.59999999999997" y="276" text-anchor="middle" class="dim">150k</text><text x="572.8" y="276" text-anchor="middle" class="dim">200k</text><text x="700" y="276" text-anchor="middle" class="dim">250k</text><text x="382" y="304" text-anchor="middle" class="dim">tokens in the chat</text><text x="70" y="20" text-anchor="start" class="dim">GB at the peak of each stage, without the 20 GB of weights</text><path class="series dashed" stroke="#73726c" d="M132.3 217.4L196.9 195.4L261.5 143.3L330.2 163.4L401.2 41.0L475.8 83.0L542.6 86.1L608.2 93.1L680.7 88.0L694.5 93.7" /><path class="series" stroke="#93b2f2" d="M132.3 223.0L197.3 205.4L262.8 175.3L332.1 180.3L404.1 109.4L479.4 114.4L548.0 116.9L614.5 126.3L688.4 121.3L694.0 125.7" /><text x="413.199568" y="46.95000000000002" text-anchor="start" class="num" style="font-size: 26px">33.3</text><text x="448.07174399999997" y="100.37777777777777" text-anchor="start" class="num" style="font-size: 26px">22.4</text><text x="710" y="95.68333333333334" text-anchor="start" class="dim">before</text><text x="710" y="135.7" text-anchor="start" style="font-size: 17px">after</text><text x="440" y="196" class="hand" text-anchor="start" transform="rotate(-3 440 196)">the cache doubles here</text><path class="pen" d="M470 166C456 150 438 134 416 122" marker-end="url(#pa)" /><text x="790" y="44" text-anchor="start" class="num" style="font-size: 32px">53 GB → 42 GB</text><text x="790" y="70" text-anchor="start" class="dim">worst moment, weights included,</text><text x="790" y="92" text-anchor="start" class="dim">on a 64 GB Mac</text><text x="790" y="150" text-anchor="start" class="num" style="font-size: 32px">24.9 → 19.8 GB</text><text x="790" y="176" text-anchor="start" class="dim">steady at 248k tokens</text><text x="790" y="226" text-anchor="start" class="dim" style="font-size: 15px">the old cache is now freed as soon</text><text x="790" y="247" text-anchor="start" class="dim" style="font-size: 15px">as it is copied, and one copy of the</text><text x="790" y="268" text-anchor="start" class="dim" style="font-size: 15px">values is no longer kept at all</text></svg>
+<div class="topic"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" fill="#93b2f2" filter="url(#marker)" /></svg>AI</div>
+<div class="sign">— Kamran</div>
+</body>

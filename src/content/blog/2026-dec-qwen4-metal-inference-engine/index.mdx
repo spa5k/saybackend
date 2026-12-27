@@ -1,0 +1,95 @@
+---
+title: "A Metal engine for Qwen4 that stays fast in a 248,000-token chat"
+seoTitle: "A From-Scratch Metal Inference Engine for Qwen4 on a Mac"
+description: "A from-scratch Metal inference engine for Qwen4-35B-A3B on an M5 Pro MacBook Pro: 1.9x the generation speed of mlx-lm and llama.cpp in a 100k-token chat, 90 tokens a second at 248k tokens, and saved sessions that reopen in 1.7 seconds."
+date: "2026-12-20"
+draft: true
+ogImage: "/images/qwen4-metal-engine-og.png"
+slug: "qwen4-metal-inference-engine"
+tags:
+  - "llm"
+  - "inference"
+  - "performance"
+  - "metal"
+  - "apple-silicon"
+  - "benchmarking"
+---
+
+import {
+  ColdReadWait,
+  GenerationAt100k,
+  GenerationByDepth,
+  GenerationShortPrompt,
+  MemoryGrowth,
+  NextMessageWait,
+  OneLongChat,
+  OneToken,
+  PrefilterFunnel,
+  SessionReload,
+  TurnSpeedByDepth,
+} from "@/components/react/blog/qwen4/EngineFigures";
+
+{/* DRAFT. The figures and every number are final and measured. The text between them is a
+    skeleton: it says what each figure shows and nothing more. Rewrite it in your own voice. */}
+
+q4 is an inference engine for one model, Qwen4-35B-A3B, on one kind of machine, an Apple Silicon Mac. It is written from scratch in Metal. This post shows what it does in the case it was built for: a chat that keeps growing, up to about 250,000 tokens.
+
+All numbers are from one MacBook Pro (M5 Pro, 64 GB), with the model at 4 bits and greedy decoding.
+
+| Measure | q4 | mlx-lm | llama.cpp |
+| --- | --- | --- | --- |
+| Generation with 100k tokens of history | 81.5 tok/s | 41.9 tok/s | 41.8 tok/s |
+| Generation after a 70-token prompt | 87.7 tok/s | 57.0 tok/s | 48.9 tok/s |
+| First token of a new ~700-token message, 100k history | 0.55 s | 0.78 s | 1.06 s |
+| First token when the 100k history is read from scratch | 62 s | 79 s | 121 s |
+
+The three engines ran one after another within half an hour, while the machine was in other use. q4 and mlx-lm use the same 4-bit weights. llama.cpp uses its own Q4_K_M file. All three answered a recall question about the history with 8 of 8 planted codes.
+
+## Generation speed
+
+<GenerationAt100k />
+
+<GenerationShortPrompt />
+
+## The wait for the first token
+
+<NextMessageWait />
+
+<ColdReadWait />
+
+## One chat, from empty to 248,000 tokens
+
+One chat of 327 turns: a page of documentation in each turn, a one-sentence answer, and a fact to remember every 24 turns. The chat was saved after every turn and loaded again by a new process ten times along the way.
+
+<OneLongChat />
+
+## What one token costs
+
+<OneToken />
+
+The model has 40 layers: ten groups of three Gated DeltaNet layers and one attention layer. A mixture of experts follows each layer, and it uses 8 of 256 expert networks for each token. Attention is sparse. Above 2,048 tokens of context, an indexer scores the history in blocks of 4 tokens, and attention reads only the best 512 blocks.
+
+So the attention work for one token doesn't grow with the chat. The scoring pass does: at 248,000 tokens it has about 62,000 blocks to score in each of the 10 attention layers.
+
+<PrefilterFunnel />
+
+The engine first bounds every block's score from an 8-bit copy of its key, which is a quarter of the bytes. Only the blocks whose bounds overlap the cut-off get the exact score. The selection is the same as a full scan gives, and the generated tokens are bitwise identical.
+
+## Before and after the work on long chats
+
+<TurnSpeedByDepth />
+
+<GenerationByDepth />
+
+<MemoryGrowth />
+
+## Saved sessions
+
+<SessionReload />
+
+## Limits
+
+- One model and one machine. The engine does not run other models.
+- The speed figures were measured on a machine in other use. On a quiet machine q4 generated at about 93 tok/s at 100k tokens and about 90 at 248k.
+- mlx-lm and llama.cpp were not measured at 250k tokens.
+- The batched path that reads new messages computes in half precision. Against a token-by-token reference at 99k tokens, the next-token choice agreed at 93.75% of 64 positions.

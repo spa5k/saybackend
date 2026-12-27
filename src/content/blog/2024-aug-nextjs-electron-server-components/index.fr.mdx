@@ -1,0 +1,487 @@
+---
+title: "Créer une application avec Next.js et Electron avec prise en charge des Server Components"
+seoTitle: "Next.js + Electron avec React Server Components"
+description: "Guide pas à pas pour construire une application de bureau avec Next.js et Electron tout en conservant les React Server Components, l’IPC entre les deux côtés et un packaging fonctionnel."
+date: "2024-08-07"
+oldPath: "03-electron-nextjs-ssr"
+tags:
+  - "electron"
+  - "nextjs"
+  - "ssr"
+  - "rsc"
+  - "react-server-components"
+  - "server-components"
+  - Next.js Electron integration
+  - Building apps with Next.js and Electron
+  - Next.js Server Components in Electron
+  - Electron and Next.js SSR
+  - Using React Server Components in Electron
+  - Next.js app setup for Electron
+  - Optimizing Next.js Electron app
+  - React Server Components with Next.js
+  - Electron app with Next.js SSR
+  - Creating a cross-platform app with Next.js and Electron
+  - Next.js and Electron tutorial
+  - Server-side rendering in Electron
+  - Combining Electron and Next.js
+  - Cross-platform development with Next.js
+  - Integrating React Server Components in Electron
+  - Electron app with Next.js support
+  - Building cross-platform apps with Electron
+  - Electron with Next.js and React Server Components
+  - Efficient SSR with Next.js in Electron
+  - Next.js app deployment with Electron
+  - Setting up Next.js and Electron project
+  - Next.js standalone output for Electron
+  - Advanced Electron app with Next.js
+  - Using Vite in Electron and Next.js
+  - Dynamic content in Electron apps with Next.js
+faqs:
+  - question: "Peut-on vraiment utiliser Next.js dans Electron ?"
+    answer: "Oui. Vous pouvez empaqueter une coquille Electron et exécuter une application Next.js à l’intérieur. La clé est de décider si le serveur Next.js tourne en local (packagé) ou si l’application Electron pointe vers un déploiement distant."
+  - question: "Les React Server Components fonctionnent-ils dans Electron ?"
+    answer: "Ils le peuvent, mais les contraintes sont les mêmes que sur le web : il vous faut un runtime Next.js compatible et veiller à ce qui s’exécute côté serveur et dans le processus de rendu."
+  - question: "Quel est le plus gros piège avec Electron + Next.js ?"
+    answer: "Les frontières de build/runtime. Le processus principal d’Electron, le processus de rendu et le serveur Next.js ont chacun leurs contraintes — d’où l’importance de garder les API, l’accès aux fichiers et le routage bien séparés."
+  - question: "Faut-il utiliser un protocole personnalisé ou des URL file:// ?"
+    answer: "En général, on utilise une URL de serveur local pendant le développement. En production, beaucoup de configurations préfèrent un serveur packagé ou un protocole personnalisé pour éviter les caprices des chemins de fichiers et garder un routage prévisible."
+  - question: "Comment livrer des mises à jour sans risque ?"
+    answer: "Traitez la coquille Electron et l’application Next.js comme des artefacts séparés. Utilisez un mécanisme d’auto-update éprouvé pour la coquille, et versionnez/déployez l’application de façon cohérente pour ne pas mélanger des builds incompatibles."
+ogImage: "/images/3-electron-nextjs/nextjs_electron_og.png"
+draft: false
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+import AppImage from "./app.png";
+import ConsoleImage from "./terminal.png";
+
+---
+
+## Introduction
+
+Construire une application avec Electron et Next.js devient plus délicat dès que les React Server
+Components (RSC) entrent en jeu. Un export statique perd une bonne partie du comportement dynamique
+et du rendu côté serveur que l’on attend de Next.js.
+
+Faire tourner Vite dans Electron avec Next.js pour le SSR est une autre option, mais partager les
+mêmes composants client et serveur devient vite inconfortable.
+
+La configuration ci-dessous garde Next.js comme moteur de rendu, RSC inclus, pendant qu’Electron
+gère les API natives.
+
+<Callout type="info">
+  Si vous voulez juste voir le code, il est disponible
+  [ici](https://github.com/spa5k/nextjs_approuter_electron).
+</Callout>
+
+## Que sont les Server Components ?
+
+Les Server Components tournent sur le serveur et envoient un payload RSC au client. Ils peuvent
+accéder directement aux données côté serveur sans ajouter le code de ces composants au bundle
+JavaScript du client.
+
+Pour Electron, l’essentiel est de garder ce serveur Next.js disponible plutôt que de réduire
+l’application à un export statique.
+
+<Callout type="info">
+  C’est juste une info rapide, mais vous pouvez en savoir plus sur les React server components
+  [dans la documentation
+  officielle](https://react.dev/blog/2020/12/21/data-fetching-with-react-server-components).
+</Callout>
+
+## À quoi cela ressemblera-t-il ?
+
+<Picture
+  src={AppImage}
+  alt="À quoi cela ressemblera"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## Mise en place du projet
+
+1. **Créer un nouveau projet Next.js :**
+
+```bash
+npx create-next-app@latest nextjs-electron
+```
+
+2. **Installer les dépendances :**
+
+```bash
+npm install electron electron-builder tsup nodemon npm-run-all cross-env -D
+npm install get-port-please @electron-toolkit/utils
+```
+
+3. **Mettre à jour la configuration Next.js :**
+
+Mettez à jour `next.config.js` pour produire un output « standalone » :
+
+```js
+/** @type {import('next').NextConfig} */
+const nextConfig = {
+  output: "standalone", // This line
+  reactStrictMode: true,
+};
+
+export default nextConfig;
+```
+
+> Produire un output « standalone » donne un package plus petit que nous pouvons utiliser dans Electron, avec des `node_modules` allégés. C’est aussi la meilleure façon de faire quand on auto-héberge l’application Next.js.
+
+4. **Mettre à jour `package.json` :**
+
+Pointez la clé `main` vers le fichier transpilé :
+
+```json
+{
+  "main": "build/main.js"
+}
+```
+
+Ajoutez ce qui suit pour qu’Electron sache quels fichiers empaqueter :
+
+```json
+{
+  "build": {
+    "asar": true,
+    "executableName": "NextJSElectron",
+    "appId": "com.saybackend.nextjs-electron",
+    "asarUnpack": [
+      "node_modules/next",
+      "node_modules/@img",
+      "node_modules/sharp",
+      "**\\*.{node,dll}"
+    ],
+    "files": [
+      "build",
+      {
+        "from": ".next/standalone",
+        "to": "app",
+        "filter": [
+          "!**/.env",
+          "!**/package.json"
+        ]
+      },
+      {
+        "from": ".next/static",
+        "to": "app/.next/static"
+      },
+      {
+        "from": "public",
+        "to": "app/public"
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "linux": {
+      "target": [
+        "deb"
+      ],
+      "category": "Development"
+    }
+  }
+```
+
+5. **Ajouter les scripts à `package.json` :**
+
+```json
+"scripts": {
+  "next:dev": "next dev",
+  "next:build": "next build",
+  "next:start": "next start",
+  "next:lint": "next lint",
+  "format": "dprint fmt",
+  "postinstall": "electron-builder install-app-deps",
+  "electron:dist": "electron-builder --dir",
+  "electron:dist:deb": "electron-builder --linux deb",
+  "electron:build": "tsup",
+  "build": "run-s next:build electron:build",
+  "dist": "run-s next:build electron:dist",
+  "dev": "npm-run-all --parallel electron:dev next:dev",
+  "electron:build_watch": "tsup --watch",
+  "electron:dev": "npm-run-all --parallel electron:build_watch electron:watch",
+  "electron:watch": "cross-env NODE_ENV='development' nodemon"
+}
+```
+
+> Idéalement, créez un Makefile pour lancer les commandes, car elles deviennent trop complexes à exécuter une par une. Vous trouverez un Makefile [ici](https://github.com/spa5k/nextjs_approuter_electron/blob/main/Makefile).
+
+6. **Ajouter `tsup.config.ts` :**
+
+```ts
+import { defineConfig } from "tsup";
+
+export default defineConfig({
+  entry: ["./electron/main.ts", "./electron/preload.ts"],
+  splitting: false,
+  sourcemap: false,
+  clean: true,
+  cjsInterop: true,
+  skipNodeModulesBundle: true,
+  treeshake: true,
+  outDir: "build",
+  external: ["electron"],
+  format: ["cjs"],
+  bundle: true,
+});
+```
+
+7. **Ajouter `nodemon.json` :**
+
+```json
+{
+  "$schema": "https://json.schemastore.org/nodemon.json",
+  "exec": "electron .",
+  "watch": ["main"],
+  "ignore": ["build", "public/build"]
+}
+```
+
+## Configuration d’Electron
+
+Créez un nouveau dossier nommé `electron`, et ajoutez deux fichiers : `main.ts` et `preload.ts`.
+
+### `main.ts`
+
+```ts
+import { is } from "@electron-toolkit/utils";
+import { app, BrowserWindow, ipcMain } from "electron";
+import { getPort } from "get-port-please";
+import { startServer } from "next/dist/server/lib/start-server";
+import { join } from "path";
+
+const createWindow = () => {
+  const mainWindow = new BrowserWindow({
+    width: 900,
+    height: 670,
+    webPreferences: {
+      preload: join(__dirname, "preload.js"),
+      nodeIntegration: true,
+    },
+  });
+
+  mainWindow.on("ready-to-show", () => mainWindow.show());
+
+  const loadURL = async () => {
+    if (is.dev) {
+      mainWindow.loadURL("http://localhost:3000");
+    } else {
+      try {
+        const port = await startNextJSServer();
+        console.log("Next.js server started on port:", port);
+        mainWindow.loadURL(`http://localhost:${port}`);
+      } catch (error) {
+        console.error("Error starting Next.js server:", error);
+      }
+    }
+  };
+
+  loadURL();
+  return mainWindow;
+};
+
+const startNextJSServer = async () => {
+  try {
+    const nextJSPort = await getPort({ portRange: [30_011, 50_000] });
+    const webDir = join(app.getAppPath(), "app");
+
+    await startServer({
+      dir: webDir,
+      isDev: false,
+      hostname: "localhost",
+      port: nextJSPort,
+      customServer: true,
+      allowRetry: false,
+      keepAliveTimeout: 5000,
+      minimalMode: true,
+    });
+
+    return nextJSPort;
+  } catch (error) {
+    console.error("Error starting Next.js server:", error);
+    throw error;
+  }
+};
+
+app.whenReady().then(() => {
+  createWindow();
+
+  ipcMain.on("ping", () => console.log("pong"));
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+```
+
+### `preload.ts`
+
+```ts
+import { contextBridge, ipcRenderer } from "electron";
+
+contextBridge.exposeInMainWorld("electron", {
+  ipcRenderer: {
+    send: (channel: string, data: any) => ipcRenderer.send(channel, data),
+    on: (channel: string, listener: (event: any, ...args: any[]) => void) =>
+      ipcRenderer.on(channel, listener),
+  },
+});
+```
+
+### Explications
+
+Depuis Next.js 13, il n’est plus possible d’utiliser un serveur personnalisé, par exemple via
+Express.js, pour faire tourner le serveur de Next.js, car cela exige le support RSC. Nous pouvons
+réutiliser le serveur déjà construit par l’équipe Next.js et l’employer ici.
+
+La question du port diffère des autres façons de faire une app Electron, qui utilisent soit des
+fichiers JS, soit `index.html`. Ici, nous devons lancer le serveur pour avoir le SSR et l’expérience
+RSC. Nous utilisons `get-port-please` pour obtenir un port sur lequel le serveur Next.js pourra
+tourner.
+
+```ts
+const nextJSPort = await getPort({ portRange: [30011, 50000] }); // It's better to use a range, as it's less likely to be used by other apps.
+const webDir = join(app.getAppPath(), "app"); // This is where the Next.js build is stored.
+
+await startServer({
+  dir: webDir,
+  isDev: false,
+  hostname: "localhost",
+  port: nextJSPort,
+  customServer: true,
+  allowRetry: false,
+  keepAliveTimeout: 5000,
+  minimalMode: true,
+});
+
+// These are just default values, you can change them as per your needs.
+```
+
+```ts
+const loadURL = async () => {
+  if (is.dev) {
+    mainWindow.loadURL("http://localhost:3000");
+  } else {
+    try {
+      const port = await startNextJSServer();
+      mainWindow.loadURL(`http://localhost:${port}`);
+    } catch (error) {
+      console.error("Error starting Next.js server:", error);
+    }
+  }
+};
+```
+
+Ici, on vérifie si l’application est en développement ou en production, et on charge l’URL en
+conséquence. Inutile de tout faire tourner en développement : même quand l’application Next.js
+tourne dans un processus séparé, elle peut toujours faire tout ce dont elle a besoin pendant le dev.
+
+## Lancer l’application
+
+Vous pouvez maintenant lancer l’application avec la commande suivante :
+
+```bash
+npm run dev
+```
+
+ou
+
+```bash
+make dev
+```
+
+Cela démarre Next.js, Tsup en mode watch pour Electron, et nodemon pour surveiller les fichiers
+transpilés.
+
+Vous verrez alors la fenêtre apparaître avec l’application Next.js qui tourne dedans. Vous pouvez
+désormais modifier n’importe quel fichier Next.js et l’application se rechargera automatiquement via
+HMR. Plutôt simple, non ?
+
+De la même façon, vous pouvez aussi modifier les fichiers Electron et l’application se rechargera :
+la fenêtre se fermera puis se rouvrira avec les changements.
+
+<Picture
+  src={AppImage}
+  alt="À quoi cela ressemblera"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Le résultat comporte un server component, un client component, et un pont vers les API natives
+d’Electron.
+
+## Envoyer des commandes à Electron depuis Next.js
+
+Vous pouvez envoyer des commandes à Electron depuis l’application Next.js en utilisant l’objet
+`electron` que nous avons exposé dans le fichier preload.ts.
+
+```ts
+import { useEffect } from "react";
+
+export default function Home() {
+  useEffect(() => {
+    electron.ipcRenderer.send("ping");
+  }, []);
+
+  return (
+    <div>
+      <h1>Hello, World!</h1>
+    </div>
+  );
+}
+```
+
+Et dans le fichier main.ts, vous pouvez écouter la commande ping comme ceci :
+
+```ts
+ipcMain.on("ping", () => console.log("pong"));
+```
+
+Et c’est tout ! Vous avez construit avec succès une application avec Next.js et Electron avec
+support des Server Components.
+
+Cliquez sur le bouton Ping Electron, et vous verrez le message pong dans la console.
+
+<Picture
+  src={ConsoleImage}
+  alt="pong affiché dans la console"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Essayez de créer un server component : vous verrez que tout fonctionne comme prévu, le serveur
+faisant le gros du travail en pré-rendant les composants.
+
+## Packager l’application
+
+Pour packager l’application, vous pouvez exécuter la commande suivante :
+
+```bash
+npm run electron:dist
+```
+
+ou
+
+```bash
+make electron_dist
+```
+
+Pour l’instant, l’empaquetage se fait uniquement en mode dir ; vous pouvez passer en deb, en dmg, ou
+en tout autre format de votre choix.
+
+## Dépôt GitHub
+
+<GitHubRepoCard
+  repo="spa5k/nextjs_approuter_electron"
+  title="spa5k/nextjs_approuter_electron"
+  description="Dépôt d’accompagnement de cet article : Next.js App Router + Electron (avec Server Components)."
+/>

@@ -1,0 +1,172 @@
+---
+title: "SayBackend, redesenhado: papel, marcador e caneta"
+seoTitle: "Redesign do SayBackend: papel, marcador e caneta"
+description: "O novo visual do SayBackend: figuras desenhadas em SVG puro com um único filtro, sem biblioteca de gráficos, uma cor por assunto e um share card feito à mão para cada post."
+date: "2026-11-20"
+slug: "saybackend-redesign-paper-marker-pen"
+ogImage: "/images/2026-redesign-og.png"
+tags:
+  - "changelog"
+  - "design"
+  - "svg"
+  - "css"
+  - "cloudflare-workers"
+---
+
+import { NumberBand } from "@/components/paper/NumberBand";
+import {
+  FooterBand,
+  MarkerEdge,
+  SceneBand,
+  SceneWall,
+  SubjectColours,
+  ThreeLayers,
+} from "@/components/react/blog/redesign/RedesignFigures";
+
+O site tinha se transformado numa parede de texto com gráficos que pareciam o dashboard de qualquer outro. Eu queria uma página que lesse como o meu próprio caderno: pouco texto, números grandes e desenhos que mostram como uma coisa funciona.
+
+Este post é o changelog desse redesign, e as notas sobre como ele foi construído.
+
+## Três camadas
+
+Cada página e cada figura é feita das mesmas três camadas. **Papel** é o fundo quente, com marcas de + discretas onde um desenho se apoia. **Marcador** é cada forma preenchida: um tom claro e chapado com uma borda irregular. **Caneta** é a parte que é minha: uma nota manuscrita, uma seta, um círculo em volta de um número.
+
+<ThreeLayers />
+
+O limite da camada de caneta é o que mais importa. Uma figura ganha uma nota, e a nota aponta para o resultado. Com duas notas, o leitor não sabe onde olhar.
+
+## Um filtro faz o marcador
+
+Eu não desenhei formas irregulares à mão. Cada forma é um `rect` ou `path` SVG normal, e um único filtro dá a todas elas o visual de marcador.
+
+<MarkerEdge />
+
+O filtro roda o ruído duas vezes. O ruído fino vira uma máscara alfa que tira um pouco de tinta do preenchimento, para o tom não ficar chapado. O ruído grosso então desloca os pixels por uma pequena distância, para uma borda reta deixar de ser reta.
+
+```xml
+<filter id="pp-marker" x="-6%" y="-6%" width="112%" height="112%">
+  <!-- 1. fine grain: take a little ink out of the fill -->
+  <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="grain" />
+  <feColorMatrix in="grain" type="luminanceToAlpha" result="alpha" />
+  <feComposite in="SourceGraphic" in2="alpha" operator="arithmetic"
+    k1="0" k2="1" k3="-.15" k4="0" result="inked" />
+  <!-- 2. coarse noise: move the pixels, so the edge is rough -->
+  <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="warp" />
+  <feDisplacementMap in="inked" in2="warp" scale="2.8"
+    xChannelSelector="R" yChannelSelector="G" />
+</filter>
+```
+
+O shell do site renderiza esse filtro uma única vez. Uma forma entra com `filter="url(#pp-marker)"`. As seeds são fixas, então uma figura fica igual a cada carregamento e em cada share card.
+
+## Sem biblioteca de gráficos
+
+<NumberBand value="7" note="e nenhuma nova entrou">
+  pacotes de gráficos e diagramas removidos. Cada figura agora é um pequeno componente React que retorna SVG.
+</NumberBand>
+
+Os posts antigos usavam quatro bibliotecas diferentes de gráficos e diagramas, e cada uma trazia seu próprio visual. Removi `recharts`, `chart.js` com o wrapper React e o adaptador de datas, `@tanstack/charts`, `@xyflow/react` e `d3-scale`.
+
+No lugar delas há um conjunto pequeno de componentes de figura: barras de antes e depois, barras ranqueadas, uma barra de segmentos, uma figura de linha, uma matriz de pontos, fileiras de blocos. Quando nenhuma serve, o post ganha um desenho próprio. Esse é o caso normal para um mecanismo, e as figuras deste post são desenhos desse tipo.
+
+Uma regra decide o que eu desenho. A figura precisa mostrar o mecanismo do post: o que é reutilizado, onde o hook roda, onde o texto é cortado. Um desenho que serve para qualquer post é o desenho errado.
+
+## Uma cor por assunto
+
+Um post recebe sua cor das suas tags. A cor então acompanha o post para a página inicial, as listas de posts, o hero e o share card.
+
+<SubjectColours />
+
+Numa figura, as cores têm um segundo trabalho. Areia é a linha de base: "antes", ou "o resto". Um tom é o assunto. Um segundo tom aparece só quando a figura tem um segundo assunto.
+
+## A página inicial
+
+A página inicial tem três partes. O post mais recente vem primeiro, com o seu desenho. Abaixo dele fica uma grade de tiles, onde cada tile mostra o desenho do seu post. Por último, uma linha do tempo: um quadrado por post sobre uma linha desenhada, na cor do seu assunto.
+
+O desenho em um tile é o desenho de hero do post, recortado pelo seu `viewBox`. Eu mantenho um recorte por desenho numa tabela, porque um recorte fixo cortava a maioria deles mal.
+
+## Share cards feitos à mão
+
+Cada post tem o seu próprio share card. Um card é um arquivo HTML de 1200 × 630, com um título curto escrito para o card e um desenho do mecanismo do post. Uma folha de estilos compartilhada guarda o layout e as fontes.
+
+Tentei um script que carimbava cards a partir dos dados do post. Todos os cards saíam iguais, então apaguei o script. Agora eu escrevo cada card, e o headless Chrome exporta:
+
+```sh
+chrome --headless=new --hide-scrollbars --allow-file-access-from-files \
+  --window-size=1200,630 \
+  --screenshot=public/images/my-post-og.png \
+  "file://$PWD/design/og/my-post-og.html"
+```
+
+Para este redesign, migrei todos os 19 cards para o novo papel e as novas cores e exportei de novo.
+
+## Comentários que combinam
+
+Os comentários rodam no giscus, que renderiza num frame em outra origem. Os temas padrão dele pareciam outro site, então escrevi dois temas, claro e escuro, a partir dos mesmos tokens de cor.
+
+O giscus carrega um tema customizado como uma stylesheet com CORS. Um arquivo estático não tem esse header aqui, então o Worker na frente do site devolve os dois arquivos:
+
+```ts
+const giscusTheme = giscusThemes.get(pathname)
+if (giscusTheme) {
+  return new Response(giscusTheme, {
+    headers: {
+      'Content-Type': 'text/css; charset=utf-8',
+      'Access-Control-Allow-Origin': 'https://giscus.app',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  })
+}
+```
+
+Quando o leitor muda o tema do site, a página envia ao frame uma mensagem `setConfig` com a outra stylesheet.
+
+## Um cabeçalho que se move
+
+Cada post tem o seu próprio desenho a traço no cabeçalho. O desenho mostra o mecanismo do post, e ele se move. Este é o do topo desta página: linhas retas viram linhas desenhadas à mão.
+
+<SceneBand slug="saybackend-redesign-paper-marker-pen" caption="Mova o ponteiro sobre o desenho. Ele move o ponto onde as linhas mudam." />
+
+Um desenho é uma função. Ela recebe o tempo e a posição do ponteiro, e devolve uma lista de paths SVG.
+
+```ts
+type Shape = { d: string; k: ShapeKind; c?: MarkName }
+type Scene = (time: number, pointer: number | null) => Array<Shape>
+```
+
+O servidor chama a função com tempo zero e envia esse frame como SVG puro, então o desenho está lá antes de qualquer script rodar. No navegador, um loop chama a função 30 vezes por segundo e muda apenas o `d` de cada path. Nenhum elemento é adicionado ou removido.
+
+Três regras o mantêm discreto. Um desenho se move só enquanto está na tela. Ele fica parado para um leitor que desativa o movimento. E ele não tem texto, então nunca disputa atenção com o título.
+
+<SceneWall />
+
+Estas linhas são caneta, não marcador. Elas não passam pelo filtro, então são baratas de mover.
+
+## Um rodapé que muda
+
+O rodapé também tem um desenho. Num post, é o desenho do cabeçalho, então a página termina onde começou. Em cada outra página é um de três desenhos a traço: linhas que se juntam em uma, cristas, ou contornos. O path da página escolhe o desenho, então uma página sempre mostra o mesmo.
+
+<FooterBand />
+
+## Inspirações
+
+Esse visual não começou do nada. Três sites definiram a direção.
+
+- [vincent.build](https://vincent.build/openclaw-ci-cost-reduction/). Um post de lá me mostrou quão pouco texto um post técnico precisa, e quanto espaço um cabeçalho grande pode ocupar.
+- [O site do Armin Ronacher](https://ronacher.eu/). É organizado e silencioso, e nada na página está ali por decoração.
+- As páginas de pesquisa da Anthropic, como o [Economic Index](https://www.anthropic.com/economic-index) e [Ensinar IA a construir modelos científicos](https://www.anthropic.com/research/teaching-ai-to-build-scientific-models). Os diagramas deles são chapados e leves, algumas figuras usam a largura inteira da página, e os cabeçalhos se movem um pouco.
+
+Minha primeira versão parecia demais com as páginas da Anthropic. Então mudei o papel, as cores e o traço até a página ser minha: a caneta ficou preta, os tons ficaram mais claros, e cada post ganhou o seu próprio desenho.
+
+## Referências
+
+- [`feTurbulence`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feTurbulence) e [`feDisplacementMap`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feDisplacementMap) no MDN, as duas primitivas de filtro por trás da borda de marcador.
+- [Uso avançado do giscus](https://github.com/giscus/giscus/blob/main/ADVANCED-USAGE.md), para temas customizados e a mensagem `setConfig`.
+
+## Limites
+
+- Uma figura no celular mantém o tamanho inteiro e rola para o lado. Escolhi isso em vez de legendas pequenas que ninguém consegue ler.
+- O frame de comentários usa fontes do sistema. As fontes do site não carregam dentro dele.
+- A borda irregular é um filtro, e um filtro roda de novo cada vez que a forma muda. Por isso nenhuma forma se move dentro do filtro. Uma figura de marcador faz fade in como uma camada única, e só as linhas de caneta se movem.
+
+As regras de tudo isso estão no repositório, como um guia de design curto ao lado do código, para que o próximo post comece da mesma página.

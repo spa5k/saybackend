@@ -1,0 +1,166 @@
+---
+title: "Mise à jour : partager l’état Zustand via l’URL (liens copiables)"
+description: "Mis à jour pour Zustand v5 : persistez l’état dans le hash de l’URL pour que les utilisateurs puissent copier, partager et restaurer l’état d’une app React entre sessions et appareils."
+date: "2026-01-28"
+updated: "2026-01-28"
+slug: "2023-dec-zustand-url-state-sharing"
+oldPath: "01-zustand-url-state"
+tags:
+  - docs
+  - react
+  - zustand
+  - tips
+  - zustand url state
+  - zustand query params
+  - zustand url
+  - zustand search params
+  - zustand getstorage
+  - zustand persist state
+  - zustand slice
+  - zustand persist map
+  - zustand store persist
+  - zustand remove item from array
+  - zustand storage
+  - zustand dynamic store
+  - url state management
+  - zustand function return value
+  - zustand localstorage
+  - zustand persistance
+  - zustand persist storage
+  - zustand store
+  - zustand set state
+  - how to use zustand
+  - Zustand URL state management
+  - Persist Zustand state in URL
+  - Share Zustand state with URL hash
+  - Zustand state storage in URL
+  - Zustand URL hash state
+  - Persist React state with Zustand
+  - Zustand state in query params
+  - URL-based state management with Zustand
+  - Zustand state sharing via URL
+  - Store React state in URL with Zustand
+  - Zustand state persistence
+  - Zustand dynamic URL state
+  - Manage Zustand state in URL
+  - Zustand hash-based state
+  - URL state sharing with Zustand
+  - Zustand state URL encoding
+  - Zustand URL synchronization
+  - Zustand URL state persistence
+  - React Zustand URL storage
+  - Zustand state in URL hash
+faqs:
+  - question: "Pourquoi stocker l’état Zustand dans l’URL ?"
+    answer: "Cela rend l’état partageable et reproductible. Les utilisateurs peuvent copier un lien et vous pouvez déboguer des problèmes en ouvrant exactement le même instantané d’état."
+  - question: "Faut-il utiliser la query string ou le hash ?"
+    answer: "L’état basé sur le hash est souvent plus simple car il n’atteint pas le serveur et évite les conflits de routage. Les query params peuvent aussi fonctionner, mais il faut gérer le parsing, l’encodage et la longueur de l’URL avec plus de soin."
+  - question: "Comment empêcher les URL de devenir trop grandes ?"
+    answer: "Ne sérialisez que le nécessaire, gardez des valeurs compactes et évitez de déverser des objets entiers. Si l’état est volumineux, envisagez de stocker une courte clé dans l’URL et de persister l’état complet ailleurs."
+  - question: "Est-il sûr de stocker l’état dans l’URL ?"
+    answer: "Ne mettez jamais de secrets ni de données personnelles dans les URL. Les URL peuvent se retrouver dans des logs, de l’analytics, des referrers et des captures d’écran."
+  - question: "Comment gérer le versionnage quand la forme de l’état change ?"
+    answer: "Ajoutez un petit champ de version au payload encodé et écrivez une étape de migration pour que les anciens liens continuent de fonctionner après les mises à jour."
+
+ogImage: "/images/zustand-og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+
+---
+
+## Introduction
+
+**Mise à jour (28 janvier 2026) :** actualisé pour la syntaxe de Zustand v5 et la recommandation
+actuelle de stockage dans le hash d’URL.
+
+Ceci stocke un compteur Zustand dans le hash de l’URL. Copiez le lien, rechargez-le ou ouvrez-le
+dans un autre onglet : le store revient dans le même état.
+
+## Mise en place du code
+
+Commençons par mettre en place le code initial de notre application d’exemple. Nous avons un état
+de compteur simple avec Zustand :
+
+```bash
+# Zustand v5 (latest as of Jan 28, 2026)
+pnpm add zustand@^5.0.10
+```
+
+```ts
+import { create } from "zustand";
+
+const useCounter = create()((set) => ({
+  count: 0,
+  increment: () => set((state) => ({ count: state.count + 1 })),
+  decrement: () => set((state) => ({ count: state.count - 1 })),
+}));
+```
+
+## Implémenter le stockage de l’état dans le hash de l’URL
+
+Pour y parvenir, nous devons ajouter les utilitaires HashStorage :
+
+```ts
+import { create } from "zustand";
+import { createJSONStorage, persist, StateStorage } from "zustand/middleware";
+
+export const hashStorage: StateStorage = {
+  getItem: (key): string => {
+    const searchParams = new URLSearchParams(location.hash.slice(1));
+    const value = searchParams.get(key) ?? "";
+    return JSON.parse(value);
+  },
+  setItem: (key, newValue): void => {
+    const searchParams = new URLSearchParams(location.hash.slice(1));
+    searchParams.set(key, JSON.stringify(newValue));
+    location.hash = searchParams.toString();
+  },
+  removeItem: (key): void => {
+    const searchParams = new URLSearchParams(location.hash.slice(1));
+    searchParams.delete(key);
+    location.hash = searchParams.toString();
+  },
+};
+
+export const useCounter = create()(
+  persist(
+    (set, get) => ({
+      count: 0,
+      increment: () => set({ count: get().count + 1 }),
+      decrement: () => set({ count: get().count - 1 }),
+    }),
+    {
+      name: "counter",
+      storage: createJSONStorage(() => hashStorage),
+    },
+  ),
+);
+```
+
+### Notes pour 2026
+
+- Zustand v5 préfère la signature `create()((set) => ...)`.
+- Utilisez `createJSONStorage` pour que votre stockage reste conforme à l’interface `StateStorage`.
+- Dernière version listée sur GitHub au 28 janvier 2026 : **v5.0.10 (12 janvier)**, qui inclut une
+  correction d’un cas limite de `persist`.
+
+L’objet `hashStorage` conserve l’état JSON persisté dans le hash de l’URL. Cela rend l’URL
+entièrement partageable et sûre au rechargement. Si votre état est volumineux, envisagez de ne
+persister qu’un sous-ensemble (via `partialize`) ou de passer à `localStorage`.
+
+Désormais, quand les utilisateurs interagissent avec le store useCounter, l’état persiste dans le
+hash de l’URL. Par exemple, l’URL pourrait ressembler à ceci :
+
+```
+https://saybackend.com#counter=%7B%22state%22%3A%7B%22count%22%3A1%7D%2C%22version%22%3A0%7D
+```
+
+Recharger ou partager l’URL restaure désormais le même état du compteur.
+
+## Conclusion
+
+L’adaptateur `StateStorage` personnalisé est toute l’astuce : le middleware `persist` de Zustand
+écrit le JSON dans le hash au lieu de `localStorage`. Gardez la tranche stockée petite, car l’URL
+fait maintenant partie du format d’état de votre application.

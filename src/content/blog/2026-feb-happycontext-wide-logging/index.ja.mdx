@@ -1,0 +1,350 @@
+---
+title: "happycontextを作った: ルーター + ロガーアダプタでGoにワイドロギングを導入する"
+seoTitle: "happycontext: Goサービス向けのワイドイベントロギング"
+description: "リクエストごとに1件の構造化イベントを出力するGoのワイドロギングライブラリ、happycontextを深掘りします。slog、zap、zerologおよび主要ルーターに対応。"
+date: "2026-02-16"
+slug: "happycontext-wide-logging-golang"
+oldPath: "11-happycontext-wide-logging"
+ogImage: "/images/happycontext-wide-logging-og.png"
+tags:
+  - "golang"
+  - "logging"
+  - "observability"
+  - "wide-events"
+  - "structured-logging"
+  - "request-logging"
+  - "contextual-logging"
+  - "json-logging"
+  - "application-logging"
+  - "go-logging-library"
+  - "go-middleware"
+  - "http-middleware"
+  - "backend-observability"
+  - "distributed-systems"
+  - "performance"
+  - "sampling"
+  - "log-sampling"
+  - "error-monitoring"
+  - "panic-handling"
+  - "production-logging"
+  - "otel-alternative"
+  - "log-aggregation"
+  - "developer-experience"
+  - "debugging"
+  - "api-observability"
+  - "slog"
+  - "zap"
+  - "zerolog"
+  - "gin"
+  - "fiber"
+  - "echo"
+  - "net/http"
+faqs:
+  - question: "この文脈でのワイドロギングとは何ですか？"
+    answer: "ワイドロギングとは、断片化した多数のログ行の代わりに、リクエストごとに1件の完全な構造化イベントを出力することです。イベントにはメソッド、パス、ルート、ステータス、所要時間、そして追加したリクエストスコープのコンテキストフィールドが含まれます。"
+  - question: "happycontextは特定のロガーを強制しますか？"
+    answer: "いいえ。happycontextはslog、zap、zerolog向けのアダプタを提供するため、既存のロガーをそのまま使いながら、正規のリクエストイベントを1件受け取れます。"
+  - question: "対応しているGoルーターは？"
+    answer: "happycontextは現在、net/http、gin、echo、Fiber v2、Fiber v3に専用のミドルウェアパッケージで対応しています。"
+  - question: "正常なトラフィックをサンプリングしつつ、失敗は常に保持できますか？"
+    answer: "はい。SamplingRate、レベルごとのレート、またはカスタムのSamplerチェーンを使えます。組み込みの経路では、エラーと5xxレスポンスはデフォルトで常に保持されます。"
+  - question: "実際のパフォーマンスデータはありますか？"
+    answer: "はい。リポジトリにはアダプタとルーターのベンチマークレポートが含まれています。Apple M4のテストマシンでは、zerologとzapのアダプタはアダプタベンチマークでゼロアロケーションであり、slogは標準ライブラリの使いやすさと引き換えに速度を犠牲にしています。"
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import {
+  SamplingTrap,
+  WideEventBuilderSimulator,
+} from "@/components/react/blog/happycontext/HappyContextBlocks";
+import { LinesToEvent } from "@/components/react/blog/happycontext/LinesToEvent";
+import { BlockRows } from "@/components/paper/BlockRows";
+import { DotMatrix } from "@/components/paper/DotMatrix";
+import { KeepRows } from "@/components/paper/KeepRows";
+
+<LinesToEvent />
+
+## なぜ作ったのか
+
+本番のログの多くは、ノイズが多い割に肝心の文脈が欠けています。
+
+何千行とログがあっても、「この1リクエストの中で何が起きたのか？」という基本的な問いに答えられないことがあります。[loggingsucks.com](https://loggingsucks.com/) や [evlogのワイドイベント入門](https://www.evlog.dev/getting-started/introduction) といった記事が指摘しているのは、まさにこの痛みです。
+
+私は、リクエストロギングの良い部分を保ちながら断片化を減らす、小さなGoライブラリが欲しかったのです。
+
+`happycontext` は、各リクエストライフサイクルの最後に、リクエストスコープの構造化イベントを1件だけ出力することでこれを実現します。
+
+<Callout type="info">
+  中核となるアイデア: リクエストごとに1件の正規イベントを出力する。フィールドは予測可能で、サンプリングはオプション。
+</Callout>
+
+## ここでの「ワイドロギング」の意味
+
+ミドルウェアやハンドラから6〜20行も出力する代わりに、`happycontext` はリクエストの文脈をメモリ上に蓄積し、最後に1件のイベントだけを書き出します。
+
+### ワイドイベントとは？
+
+コードのあちこちにログを散らばらせる代わりに:
+
+```go
+package main
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+
+	hc "github.com/happytoolin/happycontext"
+	slogadapter "github.com/happytoolin/happycontext/adapter/slog"
+	stdhc "github.com/happytoolin/happycontext/integration/std"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	sink := slogadapter.New(logger)
+
+	mw := stdhc.Middleware(hc.Config{
+		Sink:         sink,
+		SamplingRate: 1.0,
+		Message:      "request_completed",
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		hc.Add(r.Context(), "user_id", "u_8472", "feature", "checkout")
+		if r.URL.Query().Get("fail") == "1" {
+			hc.Error(r.Context(), errors.New("checkout failed"))
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	_ = http.ListenAndServe(":8080", mw(mux))
+}
+```
+
+最終的なフィールドの例:
+
+- `http.method`
+- `http.path`
+- `http.route`
+- `http.status`
+- `duration_ms`
+- `user_id`、`tenant_id`、`feature`、`trace_id` といったカスタムフィールド
+
+この構造のおかげで、Loki、Datadog、ELKなど、どんなJSONログパイプラインでもフィルタリングやアラートが格段に楽になります。
+
+### 実践でのワイドイベント
+
+良いワイドイベントは通常、4つのレイヤーを組み合わせます:
+
+- リクエスト文脈: メソッド、パス、ルート、リクエスト/トレースID
+- ユーザー文脈: 誰が呼び出したか（ユーザー、テナント、プラン）
+- ビジネス文脈: カート/注文/決済/ドメインのフィールド
+- 結果: ステータス、所要時間、（あれば）エラーの詳細
+
+Goの観点ではパターンはシンプルです。リクエストの処理の中で分かったことを `hc.Add(...)` で少しずつ文脈に追加し、最終イベントの出力はミドルウェアに1回だけ任せます。
+
+```go
+hc.Add(ctx, "user_id", userID, "tenant_id", tenantID)
+hc.Add(ctx, "order_id", orderID, "total_cents", totalCents)
+
+if err != nil {
+	hc.Error(ctx, err)
+}
+```
+
+無難な塊データよりも、明確なキー名とドメインごとにグループ化したフィールドを推奨します。クエリが読みやすくなり、インシデントのデバッグも速くなります。
+
+<WideEventBuilderSimulator client:load />
+
+ワイドイベントモデルの詳しい解説は:
+[evlog.dev/core-concepts/wide-events](https://www.evlog.dev/core-concepts/wide-events) を参照してください。
+
+## クイックスタート (`net/http` + `slog`)
+
+```go
+package main
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+
+	hc "github.com/happytoolin/happycontext"
+	slogadapter "github.com/happytoolin/happycontext/adapter/slog"
+	stdhc "github.com/happytoolin/happycontext/integration/std"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	sink := slogadapter.New(logger)
+
+	mw := stdhc.Middleware(hc.Config{
+		Sink:         sink,
+		SamplingRate: 1.0,
+		Message:      "request_completed",
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		hc.Add(r.Context(), "user_id", "u_8472", "feature", "checkout")
+
+		if r.URL.Query().Get("fail") == "1" {
+			hc.Error(r.Context(), errors.New("checkout failed"))
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+	})
+
+	_ = http.ListenAndServe(":8080", mw(mux))
+}
+```
+
+## 統合とアダプタ
+
+`happycontext` は、ルーター用ミドルウェアとロガーアダプタを意図的に分離しています。
+
+<DotMatrix
+  title="5 routers × 3 loggers"
+  columns={[{ label: "adapter/slog" }, { label: "adapter/zap" }, { label: "adapter/zerolog" }]}
+  rows={[
+    "integration/std (net/http)",
+    "integration/gin",
+    "integration/echo",
+    "integration/fiber (v2)",
+    "integration/fiberv3 (v3)",
+  ].map((label) => ({ label, values: [true, true, true] }))}
+  note="all 15 pairs work"
+  caption="Every router can switch logger without a change to the domain handlers."
+/>
+
+### ルーター統合
+
+- `integration/std` (`net/http`)
+- `integration/gin`
+- `integration/echo`
+- `integration/fiber` (Fiber v2)
+- `integration/fiberv3` (Fiber v3)
+
+### ロガーアダプタ
+
+- `adapter/slog`
+- `adapter/zap`
+- `adapter/zerolog`
+
+これにより、ドメインハンドラを一切変更せずに、15通りのルーター/ロガーの組み合わせが使えます。
+
+<BlockRows
+  title="The event grows during the request"
+  description="Four steps. Start: the middleware captures the request fields. Enrich: handlers add user and business fields. Finalize: status, duration, and error fields are added. Emit: the adapter writes the complete event one time."
+  rows={[
+    { label: "Start", blocks: [{ text: "request", mark: "blue", sub: "method, path, route" }] },
+    {
+      label: "Enrich",
+      blocks: [
+        { text: "request", mark: "blue" },
+        { text: "user", mark: "lilac", sub: "user, tenant" },
+        { text: "business", mark: "sage", sub: "feature, payload" },
+      ],
+    },
+    {
+      label: "Finalize",
+      blocks: [
+        { text: "request", mark: "blue" },
+        { text: "user", mark: "lilac" },
+        { text: "business", mark: "sage" },
+        { text: "outcome", mark: "amber", sub: "status, ms, error" },
+      ],
+    },
+    {
+      label: "Emit",
+      blocks: [
+        { text: "request", mark: "blue" },
+        { text: "user", mark: "lilac" },
+        { text: "business", mark: "sage" },
+        { text: "outcome", mark: "amber" },
+      ],
+    },
+  ]}
+  notes={[{ row: 3, block: 3, text: "written once" }]}
+  caption="The adapter writes one event to slog, zap, or zerolog."
+/>
+
+## インシデントを逃さないサンプリング
+
+ワイドイベントは情報量が多い分、サンプリング戦略が重要になります。
+
+組み込みの経路では、失敗と5xxレスポンスを保持した上で、正常なトラフィックにサンプリングを適用します。独自のサンプラーチェーンを渡すこともできます。
+
+```go
+mw := stdhc.Middleware(hc.Config{
+	Sink: sink,
+	Sampler: hc.ChainSampler(
+		hc.RateSampler(0.05),
+		hc.KeepErrors(),
+		hc.KeepPathPrefix("/admin", "/checkout"),
+		hc.KeepSlowerThan(500*time.Millisecond),
+	),
+})
+```
+
+<SamplingTrap client:load />
+
+<KeepRows
+  title="What the sampler chain above keeps"
+  rows={[
+    { label: "Errors and 5xx", kept: 1, mark: "rose" },
+    { label: "/admin and /checkout", kept: 1, mark: "amber" },
+    { label: "Slower than 500 ms", kept: 1, mark: "blue" },
+    { label: "Healthy traffic", kept: 0.05, mark: "lilac" },
+  ]}
+  caption="Keep incidents at 100%. Control the cost on healthy traffic."
+/>
+
+## ベンチマーク概要
+
+リポジトリ内のベンチマークレポート（Apple M4、2026年2月10日）より:
+
+- `zerolog` アダプタの書き込み (small): ~155 ns/op、0 allocs/op
+- `zap` アダプタの書き込み (small): ~553 ns/op、0 allocs/op
+- `slog` アダプタの書き込み (small): ~742 ns/op、7 allocs/op
+- 標準ライブラリのルーターミドルウェア (`net/http`) + sink-noop: ~525 ns/op
+
+数値はマシンやsinkの構成によって変わりますが、傾向は安定しています。アダプタは軽量で、ミドルウェアのオーバーヘッドは予測可能です。
+
+## 既存サービスへの移行プラン
+
+コードベースのあちこちですでにログを出しているなら、レイヤー単位で移行します:
+
+1. まず1つのルーターを `happycontext` のミドルウェアで包みます。
+2. 既存のロガーはそのままにし、対応するsinkアダプタ（`slog`、`zap`、`zerolog`）だけを追加します。
+3. 最初はコアフィールドだけを追加します: `request_id`、`user_id`、`tenant_id`、`feature`。
+4. 最初のロールアウトでは `SamplingRate=1.0` を維持し、ペイロード全体の形を検証できるようにします。
+5. すべてのリクエストが一貫したキー名で正規イベントを1件出力することを確認します。
+6. ダッシュボードとアラートが安定してから、サンプリングルールを追加します。
+7. 統合を1つずつロールアウトし、すべてのサービスが同じスキーマに従うようにします。
+
+## まとめ
+
+`happycontext` は、ロガーの書き直しを強制せずに、Goでワイドロギングを実用的にするための私の試みです。
+
+試してみたい方は:
+
+```bash
+go get github.com/happytoolin/happycontext
+go get github.com/happytoolin/happycontext/adapter/slog
+go get github.com/happytoolin/happycontext/integration/std
+```
+
+<GitHubRepoCard
+  repo="happytoolin/happycontext"
+  title="happytoolin/happycontext"
+  description="Wide logging for Go: one canonical event per request, with router + logger adapters."
+/>
