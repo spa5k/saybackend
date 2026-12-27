@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>05-first-token</title>
+<link rel="stylesheet" href="social.css" />
+<body class="split h675">
+<svg width="0" height="0" style="position: absolute"><defs>
+  <filter id="marker" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.15" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="rule" x="-2%" y="-2%" width="104%" height="104%">
+    <feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="5" result="w" />
+    <feDisplacementMap in="SourceGraphic" in2="w" scale="1.6" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="pline" x="-3%" y="-10%" width="106%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="2" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.1" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="6" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <pattern id="plus" width="44" height="44" patternUnits="userSpaceOnUse">
+    <path d="M22 18v8M18 22h8" stroke="#141413" stroke-opacity=".13" fill="none" />
+  </pattern>
+  <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M1 1L9 5L1 9" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round" />
+  </marker>
+</defs></svg>
+<svg class="paper" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="url(#plus)" /></svg>
+<div class="brand"><svg viewBox="2 2 44 44"><path fill="#141413" d="M6 6 43 3 42.78 11.66 18.24 13.38 18.66 19.36 42.62 17.69 42 42 5 45 5.22 36.34 29.76 34.62 29.34 28.64 5.38 30.31Z" /></svg>SayBackend</div>
+<h1><span><b>A 100k-token chat:</b><span>the next reply<br />starts in <span class="circled">0.55 s<svg viewBox="0 0 200 100" preserveAspectRatio="none"><path d="M12 56C6 26 44 7 104 8C162 9 196 26 193 54C190 82 148 95 94 93C42 91 9 78 9 50C9 32 24 17 52 11" /></svg></span></span></span></h1>
+<svg class="art" viewBox="0 0 480 430"><text x="0" y="28" text-anchor="start" class="strong" style="font-size: 18px">A new ~700-token message, history cached</text><path class="line" d="M104 44V174" /><text x="92" y="75" text-anchor="end" style="font-size: 17px">q4</text><rect class="m" x="104" y="54" width="140.0943396226415" height="28" fill="#93b2f2" /><text x="254.0943396226415" y="77" text-anchor="start" class="num" style="font-size: 24px">0.55 s</text><text x="92" y="115" text-anchor="end" style="font-size: 17px">mlx-lm</text><rect class="m" x="104" y="94" width="198.67924528301884" height="28" fill="#c8c4b2" /><text x="312.6792452830189" y="117" text-anchor="start" class="num" style="font-size: 24px">0.78 s</text><text x="92" y="155" text-anchor="end" style="font-size: 17px">llama.cpp</text><rect class="m" x="104" y="134" width="270" height="28" fill="#c8c4b2" /><text x="384" y="157" text-anchor="start" class="num" style="font-size: 24px">1.06 s</text><text x="0" y="236" text-anchor="start" class="strong" style="font-size: 18px">The whole 100k history, read from scratch</text><path class="line" d="M104 252V382" /><text x="92" y="283" text-anchor="end" style="font-size: 17px">q4</text><rect class="m" x="104" y="262" width="138.3471074380165" height="28" fill="#93b2f2" /><text x="252.3471074380165" y="285" text-anchor="start" class="num" style="font-size: 24px">62 s</text><text x="92" y="323" text-anchor="end" style="font-size: 17px">mlx-lm</text><rect class="m" x="104" y="302" width="176.2809917355372" height="28" fill="#c8c4b2" /><text x="290.2809917355372" y="325" text-anchor="start" class="num" style="font-size: 24px">79 s</text><text x="92" y="363" text-anchor="end" style="font-size: 17px">llama.cpp</text><rect class="m" x="104" y="342" width="270" height="28" fill="#c8c4b2" /><text x="384" y="365" text-anchor="start" class="num" style="font-size: 24px">121 s</text><text x="0" y="418" text-anchor="start" class="dim">seconds until the first token of the reply</text></svg>
+<div class="topic"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" fill="#93b2f2" filter="url(#marker)" /></svg>AI</div>
+<div class="sign">— Kamran</div>
+</body>
