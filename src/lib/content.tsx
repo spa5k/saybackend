@@ -1,6 +1,9 @@
 import { lazy } from 'react'
 import type { ComponentType, ElementType } from 'react'
 
+import { CONTENT_LOCALES, LOCALE_META } from '@/lib/i18n'
+import type { Locale, UiLocale } from '@/lib/i18n'
+
 type MdxContentProps = {
   components?: Record<string, ElementType>
 }
@@ -80,6 +83,65 @@ const projectFrontmatter = import.meta.glob<Frontmatter>(
 const projectModules = import.meta.glob<ContentModule>(
   '../content/projects/**/index.md',
 )
+
+/** Per-locale translation modules: `index.<locale>.mdx` beside `index.mdx`. */
+const translationFrontmatterEs = import.meta.glob<Frontmatter>(
+  '../content/blog/*/index.es.mdx',
+  { eager: true, import: 'default', query: '?frontmatter-only' },
+)
+const translationModulesEs = import.meta.glob<ContentModule>(
+  '../content/blog/*/index.es.mdx',
+)
+const translationFrontmatterPtBr = import.meta.glob<Frontmatter>(
+  '../content/blog/*/index.pt-br.mdx',
+  { eager: true, import: 'default', query: '?frontmatter-only' },
+)
+const translationModulesPtBr = import.meta.glob<ContentModule>(
+  '../content/blog/*/index.pt-br.mdx',
+)
+const translationFrontmatterFr = import.meta.glob<Frontmatter>(
+  '../content/blog/*/index.fr.mdx',
+  { eager: true, import: 'default', query: '?frontmatter-only' },
+)
+const translationModulesFr = import.meta.glob<ContentModule>(
+  '../content/blog/*/index.fr.mdx',
+)
+const translationFrontmatterJa = import.meta.glob<Frontmatter>(
+  '../content/blog/*/index.ja.mdx',
+  { eager: true, import: 'default', query: '?frontmatter-only' },
+)
+const translationModulesJa = import.meta.glob<ContentModule>(
+  '../content/blog/*/index.ja.mdx',
+)
+
+type TranslationEntry = {
+  frontmatter: Frontmatter
+  loadModule: () => Promise<ContentModule>
+}
+
+function collectTranslations(
+  frontmatterByPath: Record<string, Frontmatter>,
+  modulesByPath: Record<string, () => Promise<ContentModule>>,
+) {
+  const byFolderId = new Map<string, TranslationEntry>()
+  for (const [path, frontmatter] of Object.entries(frontmatterByPath)) {
+    byFolderId.set(directoryId(path), {
+      frontmatter,
+      loadModule: modulesByPath[path],
+    })
+  }
+  return byFolderId
+}
+
+const translations: Record<Locale, Map<string, TranslationEntry>> = {
+  es: collectTranslations(translationFrontmatterEs, translationModulesEs),
+  'pt-br': collectTranslations(
+    translationFrontmatterPtBr,
+    translationModulesPtBr,
+  ),
+  fr: collectTranslations(translationFrontmatterFr, translationModulesFr),
+  ja: collectTranslations(translationFrontmatterJa, translationModulesJa),
+}
 
 const readingTimes: Record<string, number> = {
   '2025-jun-uuidv7-postgres': 17,
@@ -197,6 +259,63 @@ export function getPost(slug: string) {
   return posts.find((post) => post.slug === slug)
 }
 
+/** A post resolved for one locale: translated when possible, English otherwise. */
+export type LocalizedPost = Post & {
+  locale: UiLocale
+  /** True for a non-English locale whose `index.<locale>.mdx` does not exist yet. */
+  untranslated: boolean
+}
+
+/** Locales in which the post has a real translation. */
+export function postTranslationLocales(post: Post): Array<Locale> {
+  return CONTENT_LOCALES.filter((locale) => translations[locale].has(post.id))
+}
+
+const TRANSLATED_FIELDS = ['title', 'seoTitle', 'description', 'faqs'] as const
+
+function localizePost(locale: UiLocale, base: Post): LocalizedPost {
+  if (locale === 'en') return { ...base, locale: 'en', untranslated: false }
+  const translation = translations[locale].get(base.id)
+  if (!translation) {
+    return {
+      ...base,
+      locale,
+      untranslated: true,
+      href: `/${locale}/blog/${base.slug}`,
+    }
+  }
+  const overrides: Partial<Post> = {}
+  for (const field of TRANSLATED_FIELDS) {
+    if (translation.frontmatter[field] !== undefined) {
+      // The cast is safe: the fields above come straight from a Frontmatter.
+      ;(overrides as Record<string, unknown>)[field] =
+        translation.frontmatter[field]
+    }
+  }
+  return {
+    ...base,
+    ...overrides,
+    locale,
+    untranslated: false,
+    href: `/${locale}/blog/${base.slug}`,
+    Content: lazy(async () => {
+      const module = await translation.loadModule()
+      return { default: module.default }
+    }),
+  }
+}
+
+/** All published posts, titles/descriptions/bodies localized where available. */
+export function localizedPosts(locale: UiLocale): Array<LocalizedPost> {
+  return posts.map((post) => localizePost(locale, post))
+}
+
+/** One post for a locale; falls back to the English body when untranslated. */
+export function getPostForLocale(slug: string, locale: UiLocale) {
+  const base = posts.find((post) => post.slug === slug)
+  return base ? localizePost(locale, base) : undefined
+}
+
 export function getProject(slug: string) {
   return projects.find((project) => project.slug === slug)
 }
@@ -219,11 +338,11 @@ export function getRelatedPosts(post: Post, limit = 3) {
     .map(({ post: candidate }) => candidate)
 }
 
-export function formatDate(date: string) {
+export function formatDate(date: string, locale: UiLocale = 'en') {
   const normalized = /^\d{4}-\d{2}-\d{2}/.test(date)
     ? `${date.slice(0, 10)}T00:00:00Z`
     : date
-  return new Intl.DateTimeFormat('en-US', {
+  return new Intl.DateTimeFormat(LOCALE_META[locale].intl, {
     month: 'short',
     day: 'numeric',
     year: 'numeric',

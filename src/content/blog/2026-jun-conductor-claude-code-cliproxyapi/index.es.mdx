@@ -1,0 +1,475 @@
+---
+title: "Cómo usar una suscripción de Codex en Claude Code y Conductor"
+description: "Una configuración sencilla de CLIProxyAPI para usar los modelos de una suscripción de Codex desde Claude Code y Conductor, con alias de modelos, archivos de configuración y una lista de verificación para depurar."
+date: "2026-06-10"
+slug: "codex-subscription-claude-code-conductor"
+ogImage: "/images/conductor-claude-code-cliproxyapi-og.png"
+tags:
+  - "ai"
+  - "claude-code"
+  - "codex"
+  - "conductor"
+  - "cliproxyapi"
+  - "developer-tools"
+  - "worktrees"
+  - "local-development"
+  - "proxy"
+  - "openai"
+  - "anthropic"
+faqs:
+  - question: "¿Por qué usar CLIProxyAPI con Conductor?"
+    answer: "Conductor también puede ejecutar Codex directamente. Esta configuración es específicamente para su runner de Claude Code, que espera una configuración al estilo Anthropic. CLIProxyAPI puede exponer un endpoint local compatible con Anthropic respaldado por el OAuth de Codex/OpenAI, de modo que la ruta de Claude Code pueda dirigirse a modelos respaldados por Codex."
+  - question: "¿Requiere esto una clave de API de Anthropic aparte?"
+    answer: "No. El objetivo de esta configuración es exponer un endpoint local compatible con Anthropic a través de CLIProxyAPI, mientras las peticiones reales a modelos se dirigen a modelos respaldados por el OAuth de Codex/OpenAI."
+  - question: "¿Por qué Conductor seguía enviando nombres de modelo claude-opus?"
+    answer: "Conductor puede mantener las elecciones de modelo en su propio estado de sesión y seguir pidiendo a Claude Code IDs de modelo de Claude. La solución práctica es configurar alias en CLIProxyAPI para que esos IDs de modelo con apariencia de Claude se resuelvan en modelos GPT respaldados por Codex."
+  - question: "¿Dónde deben vivir las variables de entorno de Claude Code?"
+    answer: "Para Conductor, pongalas en ~/.claude/settings.json bajo la clave env y, opcionalmente, replíquelas en los ajustes de Environment de Conductor. Se necesitan ventanas o sesiones nuevas de Conductor para que los cambios surtan efecto."
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Chain } from "@/components/paper/Chain";
+
+Claude Code espera una configuración al estilo Anthropic. Conductor puede
+ejecutar Codex directamente, pero si se quiere usar el runner de Claude Code de
+Conductor con una suscripción de Codex, CLIProxyAPI puede situarse en medio y
+exponer un endpoint local compatible con Anthropic mientras dirige las
+peticiones a modelos de OpenAI respaldados por Codex.
+
+La configuración es:
+
+- **Claude Code** apunta a CLIProxyAPI
+- **El runner de Claude Code de Conductor** usa esa configuración de Claude Code
+- **CLIProxyAPI** mapea nombres de modelo con apariencia de Claude a modelos respaldados por Codex
+
+Así, la cadena queda:
+
+<Chain
+  title="Codex subscription routing chain"
+  steps={[
+    { label: "Conductor Claude Code runner" },
+    { label: "Claude Code", mark: "amber" },
+    { label: "CLIProxyAPI", mark: "lilac" },
+    { label: "Codex-backed models", mark: "blue" },
+  ]}
+/>
+
+Este post es la versión que al final funcionó.
+
+<Callout type="info">
+  La parte molesta no fue Claude Code en sí. El CLI standalone de Claude
+  funcionó rápidamente. La parte molesta fue que Conductor seguía enviando IDs
+  de modelo con apariencia de Claude incluso después de que la UI/config dijera
+  GPT. El proxy tuvo que encargarse de eso. Conductor no respetaba las
+  variables de entorno tipo ANTHROPIC_DEFAULT_OPUS_MODEL.
+</Callout>
+
+## Instalar CLIProxyAPI e iniciar sesión
+
+En macOS:
+
+```bash
+brew install cliproxyapi
+brew services start cliproxyapi
+```
+
+Luego inicie sesión con la cuenta de Codex/OpenAI que quiera usar:
+
+```bash
+cliproxyapi -codex-login
+```
+
+CLIProxyAPI guarda los archivos de autenticación en:
+
+```text
+~/.cli-proxy-api/
+```
+
+La configuración del proxy suele estar en:
+
+```text
+/opt/homebrew/etc/cliproxyapi.conf
+```
+
+El servidor de API local escucha en:
+
+```text
+http://localhost:8317
+```
+
+Compruebe que sigue vivo:
+
+```bash
+brew services info cliproxyapi
+lsof -nP -iTCP:8317 -sTCP:LISTEN
+```
+
+## Confirmar la lista de modelos del proxy
+
+No copie nombres de modelo al azar de documentación antigua. Consulte su proxy
+local.
+
+Obtenga una de las claves de API de su proxy local desde `cliproxyapi.conf`,
+y luego:
+
+```bash
+curl -sS \
+  -H "Authorization: Bearer YOUR_LOCAL_PROXY_KEY" \
+  http://localhost:8317/v1/models | jq -r '.data[]?.id'
+```
+
+En mi caso, los modelos útiles respaldados por Codex incluían:
+
+```text
+gpt-5.5
+gpt-5.4
+gpt-5.4-mini
+```
+
+Los ejemplos antiguos con `gpt-5-codex(...)` estaban desactualizados para esta
+configuración.
+
+## Configurar Claude Code directamente
+
+Conductor expone esto en su UI como:
+
+```text
+Claude Code executable path
+Claude settings
+~/.claude/settings.json
+```
+
+Así que el lugar más fiable para configurar el proxy compatible con Anthropic
+es el propio archivo de ajustes de Claude Code.
+
+Edite:
+
+```text
+~/.claude/settings.json
+```
+
+Use esta estructura:
+
+```json
+{
+  "theme": "dark",
+  "model": "gpt-5.5",
+  "env": {
+    "ANTHROPIC_AUTH_TOKEN": "YOUR_LOCAL_PROXY_KEY",
+    "ANTHROPIC_BASE_URL": "http://localhost:8317",
+    "API_TIMEOUT_MS": "3000000",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "gpt-5.5",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "gpt-5.5",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "gpt-5.4",
+    "ANTHROPIC_MODEL": "gpt-5.5",
+    "ANTHROPIC_SMALL_FAST_MODEL": "gpt-5.4"
+  }
+}
+```
+
+Como este archivo contiene una clave, restrinja sus permisos:
+
+```bash
+chmod 600 ~/.claude/settings.json
+```
+
+Luego pruebe Claude Code sin depender del entorno de su shell:
+
+```bash
+env \
+  -u ANTHROPIC_AUTH_TOKEN \
+  -u ANTHROPIC_API_KEY \
+  -u ANTHROPIC_BASE_URL \
+  -u ANTHROPIC_MODEL \
+  -u ANTHROPIC_SMALL_FAST_MODEL \
+  -u ANTHROPIC_DEFAULT_OPUS_MODEL \
+  -u ANTHROPIC_DEFAULT_SONNET_MODEL \
+  -u ANTHROPIC_DEFAULT_HAIKU_MODEL \
+  claude -p "Reply exactly: ok" \
+  --output-format text \
+  --no-session-persistence
+```
+
+Esperado:
+
+```text
+ok
+```
+
+Si eso funciona, Claude Code en sí está bien.
+
+## Replicar las variables de entorno en Conductor si hace falta
+
+Conductor también tiene ajustes de Environment. En mi caso, poner los valores
+solo en `~/.claude/settings.json` no bastó para todas las ejecuciones de
+Conductor, así que repliqué los valores de entorno del proveedor en el almacén
+de entorno local de Conductor.
+
+Desde la UI, añada variables de entorno locales/compartidas equivalentes a:
+
+```text
+ANTHROPIC_BASE_URL=http://localhost:8317
+ANTHROPIC_AUTH_TOKEN=YOUR_LOCAL_PROXY_KEY
+ANTHROPIC_API_KEY=YOUR_LOCAL_PROXY_KEY
+API_TIMEOUT_MS=3000000
+ANTHROPIC_DEFAULT_OPUS_MODEL=gpt-5.5
+ANTHROPIC_DEFAULT_SONNET_MODEL=gpt-5.5
+ANTHROPIC_DEFAULT_HAIKU_MODEL=gpt-5.4
+ANTHROPIC_MODEL=gpt-5.5
+ANTHROPIC_SMALL_FAST_MODEL=gpt-5.4
+```
+
+Aquí dejé los nombres de modelo sin nada extra. El reasoning y el esfuerzo se
+pueden controlar desde Conductor o CLIProxyAPI, pero el primer objetivo es que
+el enrutamiento sea aburrido.
+
+## Configurar los valores por defecto de Conductor
+
+El archivo de ajustes de Conductor vive en:
+
+```text
+~/.conductor/settings.toml
+```
+
+El mío acabó así:
+
+```toml
+"$schema" = "https://conductor.build/schemas/settings.schema.json"
+claude_provider = "anthropic"
+codex_provider = "default"
+
+[git]
+branch_prefix_type = "github_username"
+
+[models]
+default = "gpt-5.5"
+review = "gpt-5.5"
+
+[models.claude_code]
+default_effort_level = "medium"
+review_effort_level = "xhigh"
+
+[models.codex]
+default_thinking_level = "high"
+review_thinking_level = "high"
+```
+
+Esto cubre el lado de Conductor en la UI. Pero no fue la solución final.
+
+## El verdadero escollo: Conductor seguía enviando IDs de modelo de Claude
+
+Incluso después de cambiar los ajustes anteriores, Conductor seguía enviando
+peticiones como:
+
+```json
+{
+  "model": "claude-opus-4-8"
+}
+```
+
+CLIProxyAPI entonces hizo lo razonable:
+
+```text
+providers=claude, model=claude-opus-4-8
+```
+
+Pero yo solo había iniciado sesión con Codex/OpenAI, no con Claude. Así que
+CLIProxyAPI devolvió:
+
+```text
+503 auth_unavailable: no auth available
+```
+
+Este es el punto donde la arquitectura se ve más clara:
+
+- Conductor puede seguir insistiendo con IDs de modelo con apariencia de Claude.
+- Claude Code puede aceptar esos IDs.
+- CLIProxyAPI enruta por nombre de modelo.
+- Si el nombre del modelo empieza por `claude-*`, CLIProxyAPI prueba la autenticación de Claude salvo que se le indique lo contrario.
+
+Así que el proxy en sí necesita traducir esos nombres con apariencia de Claude
+a modelos respaldados por Codex.
+
+## Añadir alias en CLIProxyAPI para Conductor
+
+Edite:
+
+```text
+/opt/homebrew/etc/cliproxyapi.conf
+```
+
+Añada:
+
+```yaml
+# Route Claude Code / Conductor Claude model IDs to Codex OAuth models.
+# Conductor may still send claude-* IDs even when configured for GPT models.
+oauth-model-alias:
+  codex:
+    - name: "gpt-5.5"
+      alias: "claude-opus-4-8"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-opus-4-8-1m"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-opus-4-7"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-opus-4-7-1m"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-opus-4-6"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-opus-4-6-1m"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-sonnet-4-6"
+      fork: true
+    - name: "gpt-5.5"
+      alias: "claude-sonnet-4-6-1m"
+      fork: true
+    - name: "gpt-5.4"
+      alias: "claude-haiku-4-5-20251001"
+      fork: true
+
+oauth-excluded-models:
+  claude:
+    - "claude-*"
+```
+
+Luego reinicie el proxy:
+
+```bash
+brew services restart cliproxyapi
+```
+
+Si Homebrew se queda atascado al detener el servicio, ejecute el reinicio fuera
+de un shell sandbox o reinicie el LaunchAgent desde su terminal normal.
+
+## Probar el modelo exacto que envía Conductor
+
+Esta fue la prueba importante:
+
+```bash
+curl -sS \
+  -H "Authorization: Bearer YOUR_LOCAL_PROXY_KEY" \
+  -H "Content-Type: application/json" \
+  -H "anthropic-version: 2023-06-01" \
+  http://localhost:8317/v1/messages \
+  -d '{
+    "model": "claude-opus-4-8",
+    "max_tokens": 24,
+    "messages": [
+      {
+        "role": "user",
+        "content": "reply ok"
+      }
+    ]
+  }'
+```
+
+Una vez que esto devolvió `200`, Conductor funcionó.
+
+También probé los demás nombres que Conductor podría enviar:
+
+```text
+claude-opus-4-8
+claude-opus-4-8-1m
+claude-sonnet-4-6
+claude-sonnet-4-6-1m
+claude-haiku-4-5-20251001
+```
+
+Todos devolvieron `200` tras la configuración de alias.
+
+## Mantener el shell limpio
+
+Al principio puse las variables de entorno de Anthropic en `~/.zshrc`. Eso
+funcionó en una terminal normal, pero es más limpio mantener esta configuración
+en `~/.claude/settings.json` y en los ajustes de entorno propios de Conductor.
+
+Así el arranque del shell no sobrescribe en secreto herramientas no
+relacionadas.
+
+## Lista de verificación para depurar
+
+Si esta configuración falla, compruebe en este orden.
+
+### 1. ¿Se ejecuta CLIProxyAPI?
+
+```bash
+brew services info cliproxyapi
+lsof -nP -iTCP:8317 -sTCP:LISTEN
+```
+
+### 2. ¿Funciona la clave local?
+
+```bash
+curl -sS \
+  -H "Authorization: Bearer YOUR_LOCAL_PROXY_KEY" \
+  http://localhost:8317/v1/models
+```
+
+Debería obtener `200`.
+
+### 3. ¿Lee Claude Code `~/.claude/settings.json`?
+
+```bash
+env \
+  -u ANTHROPIC_AUTH_TOKEN \
+  -u ANTHROPIC_API_KEY \
+  -u ANTHROPIC_BASE_URL \
+  claude -p "Reply exactly: ok" \
+  --output-format text \
+  --no-session-persistence
+```
+
+### 4. ¿Qué modelo está enviando realmente Conductor?
+
+Mire los logs de CLIProxyAPI:
+
+```bash
+ls -lt ~/.cli-proxy-api/logs | head
+```
+
+Abra el `error-v1-messages-*.log` más reciente y busque:
+
+```text
+"model":
+```
+
+Si ve `claude-opus-4-8`, sus ajustes de Conductor no son la capa decisiva.
+Añada un alias en el proxy.
+
+### 5. Probar ese modelo exacto directamente
+
+```bash
+curl -sS \
+  -H "Authorization: Bearer YOUR_LOCAL_PROXY_KEY" \
+  -H "Content-Type: application/json" \
+  -H "anthropic-version: 2023-06-01" \
+  http://localhost:8317/v1/messages \
+  -d '{"model":"claude-opus-4-8","max_tokens":24,"messages":[{"role":"user","content":"reply ok"}]}'
+```
+
+Si esto devuelve `200`, el lado del proxy queda arreglado.
+
+## Estado final
+
+Una vez puestos los alias, la ruta del runner de Claude Code en Conductor puede
+usar la misma ruta de proxy local:
+
+<Chain
+  title="Working Conductor routing chain"
+  steps={[
+    { label: "Conductor Claude Code runner" },
+    { label: "Claude Code", mark: "amber" },
+    { label: "CLIProxyAPI", mark: "lilac" },
+    { label: "Codex-backed models", mark: "blue" },
+  ]}
+/>
+
+El truco principal no está en las variables de entorno de Claude Code. Está en
+asegurarse de que el proxy traduce los IDs de modelo de Claude que Conductor
+realmente envía.

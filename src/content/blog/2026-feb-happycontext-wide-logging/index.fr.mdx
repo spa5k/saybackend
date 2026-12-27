@@ -1,0 +1,364 @@
+---
+title: "J’ai construit happycontext : le wide logging pour Go avec adaptateurs routeurs + loggers"
+seoTitle: "happycontext : wide event logging pour services Go"
+description: "Plongée dans happycontext, une bibliothèque Go de wide logging qui émet un seul événement structuré par requête pour slog, zap, zerolog et les principaux routeurs."
+date: "2026-02-16"
+slug: "happycontext-wide-logging-golang"
+oldPath: "11-happycontext-wide-logging"
+ogImage: "/images/happycontext-wide-logging-og.png"
+tags:
+  - "golang"
+  - "logging"
+  - "observability"
+  - "wide-events"
+  - "structured-logging"
+  - "request-logging"
+  - "contextual-logging"
+  - "json-logging"
+  - "application-logging"
+  - "go-logging-library"
+  - "go-middleware"
+  - "http-middleware"
+  - "backend-observability"
+  - "distributed-systems"
+  - "performance"
+  - "sampling"
+  - "log-sampling"
+  - "error-monitoring"
+  - "panic-handling"
+  - "production-logging"
+  - "otel-alternative"
+  - "log-aggregation"
+  - "developer-experience"
+  - "debugging"
+  - "api-observability"
+  - "slog"
+  - "zap"
+  - "zerolog"
+  - "gin"
+  - "fiber"
+  - "echo"
+  - "net/http"
+faqs:
+  - question: "Qu’est-ce que le wide logging dans ce contexte ?"
+    answer: "Le wide logging consiste à émettre un événement unique, complet et structuré par requête au lieu de nombreuses lignes de logs fragmentées. L’événement inclut la méthode, le chemin, la route, le statut, la durée et tous les champs de contexte liés à la requête que vous ajoutez."
+  - question: "happycontext impose-t-il un logger particulier ?"
+    answer: "Non. happycontext fournit des adaptateurs pour slog, zap et zerolog, vous pouvez donc conserver votre logger existant tout en obtenant un événement de requête canonique unique."
+  - question: "Quels routeurs Go sont pris en charge ?"
+    answer: "happycontext prend actuellement en charge net/http, gin, echo, Fiber v2 et Fiber v3 via des packages de middleware dédiés."
+  - question: "Peut-on échantillonner le trafic sain tout en conservant systématiquement les échecs ?"
+    answer: "Oui. Vous pouvez utiliser SamplingRate, des taux par niveau, ou une chaîne de Sampler personnalisée. Les erreurs et les réponses 5xx sont toujours conservées par défaut dans le chemin intégré."
+  - question: "Y a-t-il de vraies données de performance ?"
+    answer: "Oui. Le dépôt inclut des rapports de benchmarks des adaptateurs et des routeurs. Sur une machine de test Apple M4, les adaptateurs zerolog et zap sont zero-alloc dans les benchmarks d’adaptateurs, tandis que slog échange de la vitesse contre l’ergonomie de la bibliothèque standard."
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import {
+  SamplingTrap,
+  WideEventBuilderSimulator,
+} from "@/components/react/blog/happycontext/HappyContextBlocks";
+import { LinesToEvent } from "@/components/react/blog/happycontext/LinesToEvent";
+import { BlockRows } from "@/components/paper/BlockRows";
+import { DotMatrix } from "@/components/paper/DotMatrix";
+import { KeepRows } from "@/components/paper/KeepRows";
+
+<LinesToEvent />
+
+## Pourquoi j’ai construit cette bibliothèque
+
+La plupart des logs de production sont bruyants tout en manquant de contexte.
+
+Vous pouvez avoir des milliers de lignes et rester incapable de répondre à la question de base : _que
+s’est-il passé dans cette seule requête ?_ C’est exactement la douleur pointée par des articles
+comme [loggingsucks.com](https://loggingsucks.com/) et [l’introduction aux wide events
+d’evlog](https://www.evlog.dev/getting-started/introduction).
+
+Je voulais une petite bibliothèque Go qui conserve les bons côtés du logging de requête tout en
+réduisant la fragmentation.
+
+`happycontext` fait cela en émettant un événement structuré, cadré sur la requête, à la fin du
+cycle de vie de chaque requête.
+
+<Callout type="info">
+  L’idée centrale : un événement canonique par requête, avec des champs prévisibles et un
+  échantillonnage optionnel.
+</Callout>
+
+## Ce que « wide logging » veut dire ici
+
+Au lieu d’émettre de 6 à 20 lignes à travers les middleware et les handlers, `happycontext`
+accumule le contexte de la requête en mémoire et écrit un événement final unique.
+
+### Qu’est-ce qu’un wide event ?
+
+Plutôt que de disperser des logs dans tout votre code :
+
+```go
+package main
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+
+	hc "github.com/happytoolin/happycontext"
+	slogadapter "github.com/happytoolin/happycontext/adapter/slog"
+	stdhc "github.com/happytoolin/happycontext/integration/std"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	sink := slogadapter.New(logger)
+
+	mw := stdhc.Middleware(hc.Config{
+		Sink:         sink,
+		SamplingRate: 1.0,
+		Message:      "request_completed",
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		hc.Add(r.Context(), "user_id", "u_8472", "feature", "checkout")
+		if r.URL.Query().Get("fail") == "1" {
+			hc.Error(r.Context(), errors.New("checkout failed"))
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	_ = http.ListenAndServe(":8080", mw(mux))
+}
+```
+
+Les champs finaux typiques incluent :
+
+- `http.method`
+- `http.path`
+- `http.route`
+- `http.status`
+- `duration_ms`
+- vos champs personnalisés comme `user_id`, `tenant_id`, `feature`, `trace_id`
+
+Cette structure facilite grandement le filtrage et les alertes dans Loki, Datadog, ELK ou n’importe
+quel pipeline de logs JSON.
+
+### Les wide events, en pratique
+
+Un bon wide event combine généralement quatre couches :
+
+- Contexte de la requête : méthode, chemin, route, identifiants de requête/trace
+- Contexte utilisateur : qui a fait l’appel (utilisateur, tenant, plan)
+- Contexte métier : champs panier/commande/paiement/domaine
+- Résultat : statut, durée et détails d’erreur (le cas échéant)
+
+En termes Go, le patron est simple : ajoutez du contexte de façon incrémentale avec `hc.Add(...)`
+à mesure que vous en apprenez davantage pendant la requête, et laissez le middleware émettre
+l’événement final une seule fois.
+
+```go
+hc.Add(ctx, "user_id", userID, "tenant_id", tenantID)
+hc.Add(ctx, "order_id", orderID, "total_cents", totalCents)
+
+if err != nil {
+	hc.Error(ctx, err)
+}
+```
+
+Préférez des noms de clés clairs et des champs de domaine regroupés plutôt que des blobs génériques.
+Cela garde les requêtes lisibles et rend le debug des incidents plus rapide.
+
+<WideEventBuilderSimulator client:load />
+
+Pour une présentation plus approfondie du modèle wide event, voir :
+[evlog.dev/core-concepts/wide-events](https://www.evlog.dev/core-concepts/wide-events).
+
+## Démarrage rapide (`net/http` + `slog`)
+
+```go
+package main
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+
+	hc "github.com/happytoolin/happycontext"
+	slogadapter "github.com/happytoolin/happycontext/adapter/slog"
+	stdhc "github.com/happytoolin/happycontext/integration/std"
+)
+
+func main() {
+	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	sink := slogadapter.New(logger)
+
+	mw := stdhc.Middleware(hc.Config{
+		Sink:         sink,
+		SamplingRate: 1.0,
+		Message:      "request_completed",
+	})
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /orders/{id}", func(w http.ResponseWriter, r *http.Request) {
+		hc.Add(r.Context(), "user_id", "u_8472", "feature", "checkout")
+
+		if r.URL.Query().Get("fail") == "1" {
+			hc.Error(r.Context(), errors.New("checkout failed"))
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+	})
+
+	_ = http.ListenAndServe(":8080", mw(mux))
+}
+```
+
+## Intégrations et adaptateurs
+
+`happycontext` sépare volontairement les middleware de routeur des adaptateurs de logger.
+
+<DotMatrix
+  title="5 routeurs × 3 loggers"
+  columns={[{ label: "adapter/slog" }, { label: "adapter/zap" }, { label: "adapter/zerolog" }]}
+  rows={[
+    "integration/std (net/http)",
+    "integration/gin",
+    "integration/echo",
+    "integration/fiber (v2)",
+    "integration/fiberv3 (v3)",
+  ].map((label) => ({ label, values: [true, true, true] }))}
+  note="les 15 combinaisons fonctionnent"
+  caption="Chaque routeur peut changer de logger sans toucher aux handlers du domaine."
+/>
+
+### Intégrations de routeurs
+
+- `integration/std` (`net/http`)
+- `integration/gin`
+- `integration/echo`
+- `integration/fiber` (Fiber v2)
+- `integration/fiberv3` (Fiber v3)
+
+### Adaptateurs de loggers
+
+- `adapter/slog`
+- `adapter/zap`
+- `adapter/zerolog`
+
+Cela vous donne 15 combinaisons routeur/logger sans changer vos handlers de domaine.
+
+<BlockRows
+  title="L’événement grossit pendant la requête"
+  description="Quatre étapes. Start : le middleware capture les champs de la requête. Enrich : les handlers ajoutent les champs utilisateur et métier. Finalize : statut, durée et champs d’erreur sont ajoutés. Emit : l’adaptateur écrit l’événement complet une seule fois."
+  rows={[
+    { label: "Start", blocks: [{ text: "request", mark: "blue", sub: "method, path, route" }] },
+    {
+      label: "Enrich",
+      blocks: [
+        { text: "request", mark: "blue" },
+        { text: "user", mark: "lilac", sub: "user, tenant" },
+        { text: "business", mark: "sage", sub: "feature, payload" },
+      ],
+    },
+    {
+      label: "Finalize",
+      blocks: [
+        { text: "request", mark: "blue" },
+        { text: "user", mark: "lilac" },
+        { text: "business", mark: "sage" },
+        { text: "outcome", mark: "amber", sub: "status, ms, error" },
+      ],
+    },
+    {
+      label: "Emit",
+      blocks: [
+        { text: "request", mark: "blue" },
+        { text: "user", mark: "lilac" },
+        { text: "business", mark: "sage" },
+        { text: "outcome", mark: "amber" },
+      ],
+    },
+  ]}
+  notes={[{ row: 3, block: 3, text: "écrit une seule fois" }]}
+  caption="L’adaptateur écrit un événement dans slog, zap ou zerolog."
+/>
+
+## Échantillonner sans perdre les incidents
+
+Les wide events sont plus riches, la stratégie d’échantillonnage compte donc.
+
+Le chemin intégré conserve les échecs et les réponses 5xx, puis applique l’échantillonnage au
+trafic sain. Vous pouvez aussi fournir votre propre chaîne de samplers.
+
+```go
+mw := stdhc.Middleware(hc.Config{
+	Sink: sink,
+	Sampler: hc.ChainSampler(
+		hc.RateSampler(0.05),
+		hc.KeepErrors(),
+		hc.KeepPathPrefix("/admin", "/checkout"),
+		hc.KeepSlowerThan(500*time.Millisecond),
+	),
+})
+```
+
+<SamplingTrap client:load />
+
+<KeepRows
+  title="Ce que la chaîne de samplers ci-dessus conserve"
+  rows={[
+    { label: "Erreurs et 5xx", kept: 1, mark: "rose" },
+    { label: "/admin et /checkout", kept: 1, mark: "amber" },
+    { label: "Plus lent que 500 ms", kept: 1, mark: "blue" },
+    { label: "Trafic sain", kept: 0.05, mark: "lilac" },
+  ]}
+  caption="Conservez les incidents à 100 %. Maîtrisez le coût sur le trafic sain."
+/>
+
+## Aperçu des benchmarks
+
+D’après le rapport de benchmarks du dépôt (Apple M4, 10 février 2026) :
+
+- écriture de l’adaptateur `zerolog` (small) : ~155 ns/op, 0 allocs/op
+- écriture de l’adaptateur `zap` (small) : ~553 ns/op, 0 allocs/op
+- écriture de l’adaptateur `slog` (small) : ~742 ns/op, 7 allocs/op
+- middleware de routeur de la bibliothèque standard (`net/http`) avec sink-noop : ~525 ns/op
+
+Les chiffres varieront selon la machine et la configuration du sink, mais la tendance est stable :
+les adaptateurs sont légers et l’overhead des middleware est prévisible.
+
+## Plan de migration pour les services existants
+
+Si votre base de code logue déjà à de nombreux endroits, migrez par couches :
+
+1. Enveloppez d’abord un routeur avec le middleware `happycontext`.
+2. Gardez votre logger existant et ajoutez uniquement l’adaptateur de sink correspondant (`slog`, `zap` ou `zerolog`).
+3. N’ajoutez d’abord que les champs de base : `request_id`, `user_id`, `tenant_id` et `feature`.
+4. Gardez `SamplingRate=1.0` lors du premier déploiement afin de valider la forme complète du payload.
+5. Vérifiez que chaque requête émet un événement canonique avec des noms de clés cohérents.
+6. N’ajoutez les règles d’échantillonnage qu’une fois les dashboards et les alertes stables.
+7. Déployez intégration par intégration jusqu’à ce que tous les services suivent le même schéma.
+
+## Conclusion
+
+`happycontext` est ma tentative de rendre le wide logging pratique en Go sans imposer une réécriture
+du logger.
+
+Si vous voulez l’essayer :
+
+```bash
+go get github.com/happytoolin/happycontext
+go get github.com/happytoolin/happycontext/adapter/slog
+go get github.com/happytoolin/happycontext/integration/std
+```
+
+<GitHubRepoCard
+  repo="happytoolin/happycontext"
+  title="happytoolin/happycontext"
+  description="Wide logging pour Go : un événement canonique par requête, avec adaptateurs routeurs + loggers."
+/>

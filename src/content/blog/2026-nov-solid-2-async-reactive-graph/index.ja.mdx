@@ -1,0 +1,370 @@
+---
+title: "バックエンドエンジニアのための Solid 2.0：リアクティブグラフの中の非同期"
+seoTitle: "Solid 2.0 の非同期：リアクティブグラフはどうサスペンドし再開するか"
+description: "Solid 2.0 がリアクティブグラフの中でどのように Promise を実行するか。pending ノード、Loading バウンダリ、マイクロタスクのフラッシュ、楽観的アクションを、Solid 1.9 との比較測定とともに解説します。"
+date: "2026-11-23"
+ogImage: "/images/2026-solid-2-async-og.png"
+slug: "solid-2-async-reactive-graph"
+tags:
+  - "solidjs"
+  - "frontend"
+  - "performance"
+draft: false
+---
+
+import { BeforeAfterBars } from "@/components/paper/BeforeAfterBars";
+import { RankBars } from "@/components/paper/RankBars";
+import {
+  BoundaryCatch,
+  DeferredTimeline,
+  GraphPlayground,
+  LandingBatch,
+  OptimisticAction,
+  PendingNode,
+  SupersededFlights,
+  WriteQueue,
+} from "@/components/react/blog/solid2/AsyncGraphFigures";
+
+SolidJS について書きたいと思っていたのは、かなり長い間でした。実際にいくつか作ったこともありますが、時間が経つにつれ AI と LLM のおかげで手の感覚を失い、日々の仕事は主に React.js とその新しめのフレームワーク群に張り付いたままでした。そんな中での SolidJS 2.0 のリリースは、もう一度試してみるいい合図になりました。
+ゼロから、AI を意識して作られたライブラリ、あるいは「フレームワーク」がどのように振る舞うのか、AI がより良いコードを書く助けになるものを何を持つのか、見るのがとても楽しみでした。そして実際、Solid 1 が抱えていたいくつかの大きな問題への向き合い方には驚かされました。
+
+というわけでこのブログを書き始めたのですが、予想以上に時間がかかりました。図は Fable 5.2 と GLM-5.3 を使って作成し、ファクトチェックもそれらを使ってこのブログ上で行いました。それ以外はすべて手でキーボードを叩いて書いたものです。AI 時代になってからは、なかなか骨の折れる作業だと言わざるを得ません。 
+
+公式の[ローンチポスト](https://www.solidjs.com/blog/solid-2-0-the-long-hold/)もかなり良くできています。まずそれを読んでからこのブログに戻ってくるのがおすすめです。あちこち見て回る前に公式の視点から読むのは、いつだって良いことですから。
+
+グラフから始めましょう。グラフは SolidJS が仕事を編成する仕組みの基盤です。重要度で言えば、React のファイバー？？とその仮想 DOM に近いものですが、概念も落とし穴も少なく、比較的ずっとシンプルです。
+
+## バックエンドの言葉で見るグラフ
+
+グラフがある以上、その上にはノードが乗り、ノードにはいくつかの種類があります。嬉しいことに、学ぶべき（あるいはエージェントに考慮させるべき）ノードの種類は、たった 3 つです：
+
+- **Signal** - 値を保持します。リリース当時はかなりの話題になり、反対の声もありましたが、次第に誰もが降伏し、React 以外で最も人気のある 3 つのライブラリ/フレームワークの一部になりました。言語自体に追加しようという [TC39 Proposal](https://github.com/tc39/proposal-signals) も出ています。
+- **Memo** - Memo はキャッシュされた結果を保持します。[React の useMemo](https://react.dev/reference/react/useMemo) に似ています。
+- **Effect** - 名前からは [React の useEffect](https://react.dev/reference/react/useEffect) のように聞こえますし、実際、いくつかの微妙な違いを除けば同じように振る舞います。依存配列はなく、SolidJS が自動で処理します。
+
+下の図を見てください。各ボタンが signal を書き込み、memo と effect も含まれています。
+
+<GraphPlayground />
+
+すべてのノードにはオーナーがいます。オーナーとは基本的に、そのノードが作られたときに走っていたコンピュテーションのことで、オーナーは木を形成します。親ノードが破棄されて廃棄処理されると、SolidJS はその子もクリーンアップし、`onCleanup` コールバックハンドラを呼びます。これが SolidJS における構造化された並行性の動き方です。タスクをキャンセルすれば、そのサブタスクもキャンセルされます。
+
+```ts
+import { createSignal, createMemo, createEffect, flush } from "solid-js";
+
+const [price, setPrice] = createSignal(10);
+const [qty, setQty] = createSignal(3);
+const total = createMemo(() => price() * qty());
+
+createEffect(
+  () => total(), // compute: runs in the graph, records dependencies
+  value => console.log("total", value) // apply: the side effect
+);
+```
+2.0 では、effect は 2 つの部分からなります。最初の関数はトラッキングの対象で、値を返します。2 番目の関数がその値を受け取り、副作用を実行します。クリーンアップ関数を返すこともできます。関数を 1 つだけ渡す 1.x 式の effect は開発時に失敗します。メッセージは明快です。全文はこの記事の終わり近くで示します。
+
+## 書き込みはキューに入り、高さ順にフラッシュされる
+
+2.0 では、書き込みは読み取りの返す値を変えません。少なくともすぐには変えません。書き込みは値をステージングし、サブスクライバーに印を付け、マイクロタスクを 1 つキューに入れます：
+
+```ts
+setPrice(12);
+price(); // 10
+flush();
+price(); // 12
+```
+
+`schedule()` は `queueMicrotask(flush)` を呼びます（内部関数です）。1 チックにつき 1 回です。コードの 1 回の同期実行の中で起きたすべての書き込みは、そのフラッシュにまとめられます。だからこそ、旧来の独立したバッチング機構は姿を消し、バッチングがデフォルトの機構になったのです。テストで即時の読み取りを確認したいときは `flush()` を呼べば、それだけの話です。
+
+フラッシュの中身は、ヒープを使ったトポロジカルソートです。各 memo には高さがあり、その高さは読み込む memo の中で最も高いものより 1 大きい値です。フラッシュはヒープを高さ 0 から上へとたどります。memo はすべての入力の後で走ります。グラフ内の dirty ノードはそれぞれ 1 回だけ走ります。
+
+高さとは、発生する読み取りの連鎖の中でのノードの深さのことです。signal の高さは 0 です。
+
+下の図では、`net` と `tax` が `price` と `qty` を読み、`total` がその両方を読みます。フラッシュはまず `net` と `tax` を走らせ、それから `total` を走らせます。memo は常に、すべての入力の後で走ります。
+
+下の図を見てください。比較的わかりやすいはずです。
+
+<WriteQueue />
+
+## pending ノードとは何か
+
+名前から明らかですが、pending ノードとは pending 状態にあるノードのことです。たとえば Promise を await している場合などに、グラフ内で pending の印が付きます。
+
+ここでは、memo から Promise を返しています：
+
+```ts
+const [id, setId] = createSignal(1);
+const user = createMemo(async () => {
+  const userId = id(); // read inputs before the first await
+  const res = await fetch(`/api/users/${userId}`);
+  return res.json();
+});
+```
+
+これをトリガーすると、`handleAsync`（内部関数）は、値ではなく thenable を目にします。そこで Promise を現在のフライト（進行中）としてノードに保存し、ノードは pending ステータスを得ます。この pending ノードを今読もうとすると、`NotReadyError` がスローされます。エラーそのものはノードから来ます。
+Solid はこのノードの依存先にも pending の印を付けるので、それらも読めません。そして親ノードが解決しない限り、それらの依存先を再実行することはありません。
+
+読み取りがスローしても、リーダーはブロックされず、`undefined` を受け取ることもありません。あえて例えるなら、むしろ `EAGAIN` のようなものです。スケジューラは入力が届いた時点でリーダーを再実行します。V8 上の SolidJS の本番ビルドでは、`NotReadyError` のコンストラクタが `Error.stackTraceLimit` を 0 に設定します。スローは読み取りのたびに起こるので、スタックを走査しに行くことはありません。実にうまい工夫です。
+
+pending ノードの Promise がついに解決するとき、Solid はまず、解決されたその Promise が現在の「フライト」に属するものかを確認します。データ自体が変わっていたらどうするのか？ 古いデータが表示されないようにする必要があります。より新しいフライトの別の Promise が進行中かもしれないので、バージョニングのように考えてください。採用されるのは最新のバージョンだけです。
+そして Promise が現在のものなら、Solid は他の典型的な書き込みと同じように値を書き込み、ノードとその依存先から pending の印を外し、`microtask queue` へのフラッシュをスケジュールします。
+リジェクトも同様に扱われます。エラーもまた値だからです。`StatusError` に包まれるだけで、元のエラーは `cause` に保持されます。
+
+下の図で何が起きているのかを確認し、ついでにボタンもクリックしてみてください。
+<PendingNode />
+
+考慮すべき点として、Solid が依存関係を記録するのは最初の await までです。それ以降に読まれた signal はトラッキングされず（開発時には `UNTRACKED_READ_AFTER_AWAIT` 警告が出ます）、後から読み取って pending リソースを見つけてしまうと、その memo は二度と再試行できません。これを防ぐため、開発中は Solid がハングする代わりにエラーをスローするので、あなた（あるいはエージェント）がそれを読んで修正できます。
+
+## 取って代わられたフライトは破棄されるが、キャンセルはされない
+
+最新のフライトについて説明しましたが、同じものに対して次々にトリガーされ、まだ誰ひとつ返ってきていないリクエストには何が起こると思いますか？ 取って代わられますが、キャンセルはされません。デフォルトの「キャンセル」は、単に Solid がそのデータを無視するだけです。リクエスト自体はバックエンドで走り続けます。本当に止めたいとき、バックエンドに届かないようにするか、バックエンド側で止めさせるには、`AbortController` を足す必要があります。
+
+コンピュテーションの実行のたびが 1 つのオーナーです。画面に届かなかった実行をより新しい実行が置き換えるとき、Solid はそれを破棄し、`onCleanup` を呼びます。最初の `await` の前に `AbortController` を登録しておけば、この破棄がリクエストをキャンセルします：
+
+```ts
+const results = createMemo(async () => {
+  const q = query(); // tracked: read before the await
+  const ac = new AbortController();
+  onCleanup(() => ac.abort()); // runs when a newer run replaces this one
+  const res = await fetch(`/api/search?q=${q}`, { signal: ac.signal });
+  return res.json();
+});
+```
+
+両方のバージョンをタイプアヘッドで測定しました。1 つのクエリを読み込んだ後、10 ms 間隔で 4 回のキーストロークが届きます。キーストロークごとに、50 ms かかるフェイクの fetch を呼びます。
+
+- `onCleanup` なしでは、5 つの fetch が開始され、5 つすべてが最後まで走りました。Solid は、答えが届いた時点で 3 つを破棄しました。
+- `onCleanup` ありでは、5 つの fetch が開始され、3 つがアボートされ、2 つが完了しました。最初のクエリと最後のクエリです。
+
+どちらのバージョンでも、レンダー effect は 2 回走りました。保持した答えごとに 1 回です。破棄された答えが画面に表示されることは一度もありませんでした。違いは、サーバーが行った仕事だけです。
+
+<SupersededFlights />
+
+非同期呼び出し用のヘルパー関数を作り、デフォルトで abort コントローラが入るようにしておくのが良いでしょう。Solid が今も守っている例外が 1 つあります。より新しい実行が始まっても、まだ画面にあるデータはクリーンアップされません。ユーザーはまだそれを見ているからです。置き換えが届いたときに初めて更新されます。
+
+## バウンダリが pending とエラーを捕捉する
+
+Solid v2 には 2 つのバウンダリがあります。`<Loading>` と `<Errored>` です。v1 では `<Suspense>` と `<ErrorBoundary>` でした。エラーについては、React の ErrorBoundary の動きにかなり近いです。読み取りがあるノード内で pending のうちはエラーではなく、`<Errored>` が表示されるのはエラーが起きたときだけです。
+
+ローディングバウンダリは、[React の Suspense](https://react.dev/reference/react/Suspense) の動きに似ています。
+
+<BoundaryCatch />
+
+2 つの関数は、意図的に未コミットの状態を読みます：
+
+- `isPending(() => user())` は、その式の新しい答えがフライト中の間、true になります。
+- `latest(id)` は、ホールドが開いている間、最も新しく書き込まれた値を返します。
+
+上の memo を 50 ms のフェイク fetch で実行し、effect が見たものをログに残しました。なかなかきれいな結果です：
+
+```text
+[61ms] effect saw user = Ada
+[61ms] isPending(user) = false  latest(id) = 1
+[91ms] --- setId(2)
+[92ms] isPending(user) = true  latest(id) = 2
+[142ms] effect saw user = Grace
+[142ms] isPending(user) = false  latest(id) = 2
+```
+
+effect が空の値や読み込み途中の値を目にすることは一度もありませんでした。92 ms から 142 ms の間は、Ada を表示し続けました。
+
+また、エラーを捕捉する `<Errored>` がない場合、Solid はそれをログして続行するようなことはしません。エラーはスケジューラを停止させます。これをやると、開発ビルドでは次の見事なエラーが出ます。あなた（あるいはエージェント）が受け取るわけです。
+
+```text
+[REACTIVITY_HALTED] An uncaught error halted the reactive system. No further updates will be processed. Handle errors with <Errored> or treat this as a crash.
+  in computed
+```
+
+これが起きた後、Solid はすべての書き込みを無視します。この失敗した memo に関係しない signal への書き込みも含めてです。プロセスが止まった状態に少し似ています。これを避けるには、ルートに `<Errored>` を足すべきです。サーバーにトップレベルの例外ハンドラを足すのと同じ話で、そうしないと、1 つの悪いレスポンスでアプリが停止します。
+
+## すべての変更はトランジション
+
+1.x には `startTransition` と `useTransition` がありました。2.0 はその両方を取り除きました。すべての変更が、すでにトランジションだからです。ルールは比較的短いものです：
+
+- 変更とは、書き込み、アクションの書き込み、あるいは着地した非同期の答えのこと。
+- 1 回の同期ティックの中のすべての書き込みは、1 つの変更になる。
+- 答えがまだない非同期データを読むレンダー effect を画面に出そうとするとき、Solid はその変更をホールドする。答えが届くまで、画面は現在のフレームを保つ。
+
+これは大きな変更ですが、非常に良い変更だと思います。すべてがトランジションなら、エージェントにとっても、あなたのメンタルモデルにとっても、一貫性を保つのは比較的簡単です。多くのことを理解する必要はありません。すべてがトランジションであり、その仕組みを理解していれば、他は大した問題になりません。
+
+細部が 2 つ続きます。第一に、ホールドするのはレンダー effect だけです。どのレンダー effect も読んでいない memo は、永遠に pending のままで何もホールドしません。ホールド中に作られた memo は、そのホールドに参加しません。ホールドされている値を読んだときに参加します。第二に、ホールドは時間ではなくグラフを通じて結合します。画面上で同じ非同期値を共有する 2 つの書き込みは、1 つのフレームとして落ち着きます。何も共有しない 2 つの書き込みは、差が 1 ミリ秒であっても、別々に着地します。
+
+Solid は着地を、書き込みと同じやり方でバッチします。1,000 個の非同期ソースを作りました。それぞれが自分のタイマーで 20 から 29 ms 待ち、1 つの effect がそれらすべてを合計します。
+
+- 1.9 では、`createResource` と `createEffect` の組み合わせで、初回ロード時に effect は 1,001 回走りました。空の状態で 1 回、リソースごとに 1 回です。共有キーの変更で、さらに 1,000 回走りました。
+- 2.0 では、非同期 memo とレンダー effect で、初回ロード時に 1 回、変更ごとに 1 回走りました。
+
+ちなみに、この数字のペアは、この記事のシェアカードに描かれた図になっています。
+
+<LandingBatch />
+
+コストは同じルールの裏返しです。1,000 のソースの中で最も遅いものが答えるまで、effect は新しいものを何も表示しません。リストなら、通常それで正しいです。しかし 1 ページ上の無関係な 2 つのウィジェットなら、そうではありません。次のプリミティブはそのためのものです。
+
+## 待つのが間違っているとき：createDeferred と静かな更新
+
+`createDeferred` は v1 にあり、v2 にもあります。ただし、同じ名前のまま別人になっています。今や、遅れることはあっても、早くは決してならない非同期 memo です。
+
+速いソース（20 ms）と遅いソース（200 ms）を 1 つの signal につなぎ、signal を 1 回変更しました：
+
+- 両方を `createMemo` にすると、2 つのウィジェットは古い値を保ち、書き込みの 202 ms 後に一緒に変わりました。
+- 遅いソースを `createDeferred` にすると、速いウィジェットは 23 ms で変わり、遅い方は 202 ms で変わりました。
+
+ある意味で、これは主に、1 つの遅いソースにページの残りを引き留められたくないときのためのものです。
+
+<DeferredTimeline />
+
+## 楽観的アクションとロールバック
+
+ミューテーションは読み取りではないので、Solid v2 にはそれ専用のプリミティブがあります。`action()` はジェネレータを包み、各呼び出しが 1 つのトランザクションとして走ります。Solid は、本体が return され、開始したすべての処理が着地するまで、その中の書き込みを保持します。`yield` すると、アクションは Promise を待ち、その後ふたたびトランザクションに入ります。
+
+`createOptimistic` と `createOptimisticStore` は、書き込みが即座に表示される値を与えてくれます。
+```ts
+let saved = 0;
+const [count, setCount] = createOptimistic(() => saved);
+
+const save = action(function* (n: number) {
+  setCount(n); // shows now
+  yield api.save(n); // the transaction stays open
+  refresh(count); // read the source of truth again
+});
+```
+
+50 ms 後にリジェクトされるフェイクの `api.save` を使うと、`count` への effect は次を出力しました：
+
+```text
+[1ms] effect saw count = 0
+[3ms] effect saw count = 5
+[53ms] effect saw count = 0
+[53ms] action rejected: server said no
+```
+
+サーガを書いたことがあれば、この形には見覚えがあるでしょう。補償ステップそのものです。ただし、そのために書いていたコードを引いた形で。
+
+<OptimisticAction />
+
+## そのコスト
+
+### バンドルサイズ
+
+各アプリを `vite build` でビルドし、単一の JavaScript ファイルを gzip（レベル 9）と brotli（品質 11）で測定しました。さらに 2 つのアプリもビルドしました。1 つは、各バージョンともボタンを 1 つだけ持つカウンターで、これが下限です。もう 1 つは、非同期 memo と `<Loading>` だけを使うリストの 2.0 バージョンです。アクションなし、楽観的ストアなし、`<Errored>` なしです。
+
+<RankBars
+  bleed
+  title="クライアントバンドル、gzip"
+  unit="KB"
+  rows={[
+    { label: "1.9 カウンター", value: 4.5 },
+    { label: "1.9 リストアプリ", value: 7.1 },
+    { label: "2.0 カウンター", value: 11.8, mark: "lilac" },
+    { label: "2.0 リスト、非同期 memo のみ", value: 16.0, mark: "lilac" },
+    { label: "2.0 リストアプリ", value: 37.4, mark: "rose", note: "1.9 のアプリの 5.3 倍" },
+  ]}
+  caption="同じ 5 つのビルドの raw と brotli のサイズ：11.4 / 4.1、17.9 / 6.5、29.0 / 10.9、39.4 / 14.7、そして 99.3 / 33.8 KB。"
+/>
+
+サイズの大半はリアクティブコアです。依存関係を調べたところ、99.3 KB の生バンドルのうち `@solidjs/signals` が 90.2 KB、`@solidjs/web` が 7.5 KB でした。アクション、楽観的ストア、`<Errored>`、`isPending` は、非同期 memo のみのビルドの上に、さらに 59.9 KB（生）を上乗せします。つまり成長の大半は、非同期読み取りではなくミューテーション側から来ています。率直に言って、大きな問題だとは思いませんが。
+
+### サーバーレンダリングの時間
+
+サーバーについては、各バージョンの SSR エントリを Opus 5.5 に作らせ、1,000 行のリストを 2 通りの方法でレンダリングさせました：
+
+- `renderToString` で、行はすでにメモリ内にある状態。
+- `renderToStream` で、行は `<Loading>`（v1.x では `<Suspense>`）の下にある非同期ローダーから届く。ストリームは終了まで Node の `Writable` に流れ込みます。
+
+<BeforeAfterBars
+  title="1,000 行のサーバーレンダリング"
+  unit="microseconds"
+  beforeLabel="Solid 1.9"
+  afterLabel="Solid 2.0"
+  data={[
+    { label: "renderToString", before: 77.5, after: 144 },
+    { label: "renderToStream", before: 917, after: 765 },
+  ]}
+  caption="5 プロセスの中央値。各プロセスは 200 回のウォームアップの後の 1,000 回のレンダリングの中央値です。ストリームの時間は Writable の終端まで計測しています。"
+/>
+
+2 つの結果は、正反対だが予想通りの方向に動きました。文字列レンダリングは v2.0 で 1.9 倍（今回は v1.9 の話ではありません 🙂）遅くなりました。144 µs 対 77.5 µs です。非同期データを含むストリーミングページは 17% 速くなりました。765 µs 対 917 µs です。2.0 の出力はさらに小さくなっています。ハイドレーションキーは `data-hk="012"` から `_hk=120` に変わり、1,000 行の文字列は 44,128 バイトから 37,169 バイトになりました。どちらのレンダリングも、1,000 行で 1 ミリ秒を大きく下回ります。非同期データを含まない大きなページでは、文字列レンダリングに注意してください。
+
+### 更新の時間
+
+マイクロベンチマークは、依存先を 10,000 個持つ 1 つの signal を、Node 上で、両バージョンのブラウザビルドで走らせたものです。形は 2 つあります。1 つ目は依存先が 10,000 個の effect。2 つ目は依存先が 10,000 個の memo で、1 つの effect がそれらを合計します。時間は、書き込みからフラッシュの終わりまでです。1.9 では、バッチの外の書き込みは effect を同期的に実行します。2.0 では `flush()` を呼びます。
+
+<RankBars
+  title="依存先 10,000 個を持つ 1 回の書き込み"
+  unit="ms"
+  rows={[
+    { label: "1.9、10,000 effect", value: 0.45 },
+    { label: "2.0、10,000 effect", value: 1.02, mark: "rose", sub: "2.3 倍遅い" },
+    { label: "1.9、10,000 memo + 1 effect", value: 1.18 },
+    { label: "2.0、10,000 memo + 1 effect", value: 1.67, mark: "rose", sub: "1.4 倍遅い" },
+  ]}
+  caption="5 プロセスの中央値。各プロセスは 100 回のウォームアップの後の 500 回の書き込みの中央値です。Node 上の本番ブラウザビルド。"
+/>
+
+この形では 2.0 の方が遅いです。2.0 のすべての書き込みはステージングされ、フラッシュ時にコミットされます。非同期が一切なくても同じです。リアクティブコアの設計ノートは、書き込みごとの直接コミットを許していません。設計ノートはこのコミットコストをセマンティクスの代価と呼んでいます。フラッシュの前に読み取りが変わってはならない、というわけです。10,000 個の effect に届く 1 回の書き込みは、約 1 ミリ秒のコストです。実際のページで、1 つの signal からこれだけのファンアウトが生じることはまれです。私のページでも生じません。
+
+マイクロベンチマークが、十分な規模の実際のアプリで何が起こるかを語るとは思いません。主に数字を見るためにやったもので、せっかくなのでここで共有することにしました。
+
+## 1.x のコードを 2.0 で動かす
+
+依存関係のバージョンだけ更新してコードはそのまま、とすると何が起こるでしょう？ ちなみに、これを助ける codemod はすでに存在しますし、エージェントもここで手伝ってくれます。
+
+最初の失敗はインポートパスです：
+
+```text
+"./web" is not exported under the conditions ["solid", "module", "browser", "production", "import"] from package .../node_modules/solid-js
+```
+
+`solid-js/web` の代わりに `@solidjs/web` を使うと、コンパイラは最初に削除された JSX 属性で止まります：
+
+```text
+Error: `classList` on <li> was removed in Solid 2.0. Use `class` with an object or array instead: `class={{ active: isActive() }}` or `class={["base", { active: isActive() }]}`. (28:21)
+```
+
+その後、バンドラが削除されたエクスポートを 1 つずつ報告します：
+
+```text
+[MISSING_EXPORT] "createResource" is not exported by "node_modules/solid-js/dist/solid.js".
+[MISSING_EXPORT] "ErrorBoundary" is not exported by "node_modules/solid-js/dist/solid.js".
+[MISSING_EXPORT] "Suspense" is not exported by "node_modules/solid-js/dist/solid.js".
+```
+
+`batch`、`startTransition`、`on`、`produce`、`createComputed`、`createMutable` も 2.0 のエクスポートから消えました。`solid-js/store` は `solid-js` になりました。コンパイルが通るコードでも、開発時には実行時に失敗しえます。これらのメッセージは開発ビルドからのものです：
+
+```text
+[MISSING_EFFECT_FN] createEffect requires both a compute function and an effect function. Use `createEffect(() => signal(), value => doWork(value))`. If you want a derived value, use `createMemo`. If you want a one-shot side effect, just call the function directly.
+
+[REACTIVE_WRITE_IN_OWNED_SCOPE] Writing to reactive state inside an owned scope (component, computation) is not allowed. Move the write outside or set the `ownedWrite` option if this is intentional. (in computed)
+
+[STRICT_READ_UNTRACKED] Reactive value read directly in <Title> will not update. Move it into a tracking scope (JSX, a memo, or an effect's compute function).
+```
+
+- 1 つ目は、関数を 1 つしか持たない `createEffect` から来ます。
+- 2 つ目は、`createMemo(() => setDoubled(count() * 2))` という 1.x 流のやり方から来ます。
+- 3 つ目は警告であってエラーではありません。props を分割代入するコンポーネントから来ます。
+
+各メッセージは、diagnostics リファレンスの該当ページにリンクしています。どのフレームワークも同じことをしてくれたらいいのに。👑
+
+サーバー関数もこの変更の一部です。2.0 では、`"use server"` のランタイムは `@solidjs/web` の一部になっています。
+
+## 参考資料
+
+- [Solid 2.0 ローンチポスト](https://www.solidjs.com/blog/solid-2-0-the-long-hold/)
+- [Solid 2.0 マイグレーションガイド（MIGRATION.md）](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/MIGRATION.md)
+- [RFC 05: 非同期データ](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/05-async-data.md)
+- [RFC 06: アクションと楽観的更新](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/06-actions-optimistic.md)
+- [RFC 10: サーバー関数](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/10-server-functions.md)
+- [RFC 12: SSR と HTTP 交換](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/12-ssr-http.md)
+- [非同期ルール：基礎](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/docs/RULES-FUNDAMENTALS.md)
+- [ノードの形状とホットパスのレイアウト（NODE-SHAPE.md）](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/docs/NODE-SHAPE.md)
+- [Solid 2.0 チートシート](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/solid/CHEATSHEET.md)
+- [`async.ts`：handleAsync と pending ステータス](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/async.ts)
+- [`heap.ts`：高さ順のヒープ](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/heap.ts)
+- [`scheduler.ts`：schedule と flush](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/scheduler.ts)
+- [`action.ts`：action](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/action.ts)
+- [`guesses.ts`：楽観的書き込み](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/guesses.ts)
+- [`error.ts`：NotReadyError](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/error.ts)
+- [`deferred.ts`：createDeferred](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/deferred.ts)
+- [`affects.ts`：affects](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/affects.ts)
+- [Solid 2.0 の診断リスト（diagnostics.json）](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/solid/diagnostics.json)
+- [npm の solid-js](https://www.npmjs.com/package/solid-js)
+- [Solid ドキュメント](https://docs.solidjs.com)

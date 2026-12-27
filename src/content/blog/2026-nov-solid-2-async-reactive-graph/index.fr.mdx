@@ -1,0 +1,369 @@
+---
+title: "Solid 2.0 pour ingénieurs backend : l’async dans le graphe réactif"
+seoTitle: "Async de Solid 2.0 : comment le graphe réactif suspend et reprend"
+description: "Comment Solid 2.0 exécute des promesses au sein de son graphe réactif : nœuds pending, frontières Loading, flush en microtask et actions optimistes, le tout mesuré face à Solid 1.9."
+date: "2026-11-23"
+ogImage: "/images/2026-solid-2-async-og.png"
+slug: "solid-2-async-reactive-graph"
+tags:
+  - "solidjs"
+  - "frontend"
+  - "performance"
+draft: false
+---
+
+import { BeforeAfterBars } from "@/components/paper/BeforeAfterBars";
+import { RankBars } from "@/components/paper/RankBars";
+import {
+  BoundaryCatch,
+  DeferredTimeline,
+  GraphPlayground,
+  LandingBatch,
+  OptimisticAction,
+  PendingNode,
+  SupersededFlights,
+  WriteQueue,
+} from "@/components/react/blog/solid2/AsyncGraphFigures";
+
+J’attendais depuis très longtemps l’occasion d’écrire sur SolidJS ; j’ai même construit quelques choses avec, mais avec le temps, à force d’IA et de LLM, j’ai perdu la main, et mon travail au quotidien s’est surtout cantonné à React.js et à ses néo-frameworks ; la sortie de SolidJS 2.0 a donc été un gentil rappel de retenter l’expérience.
+J’étais assez impatient de voir comment se comporterait cette bibliothèque — ou ce « framework » — écrite de zéro avec l’IA en tête, ce qu’elle embarquerait pour aider l’IA à écrire du meilleur code, et elle m’a effectivement surpris par sa manière de traiter certains des gros problèmes que Solid 1 traînait.
+
+J’ai donc commencé à écrire ce billet, et ça a pris plus de temps que prévu. Les diagrammes ont été créés avec Fable 5.2 et GLM-5.3, et j’ai aussi fait la vérification des faits avec eux sur ce billet ; le reste est entièrement tapé au clavier à la main, chose vraiment ardue je dois le dire, depuis que l’ère de l’IA est là. 
+
+Le [billet de lancement](https://www.solidjs.com/blog/solid-2-0-the-long-hold/) officiel vaut aussi le coup ; lisez-le d’abord puis revenez à mon billet, parce que lire les choses du point de vue officiel reste toujours une bonne idée avant d’aller voir ailleurs.
+
+Commençons par le graphe : le graphe est la base de la façon dont SolidJS orchestre son travail ; en termes d’importance, c’est l’analogue des fiber de React ?? et de son vdom, mais relativement bien plus simple, puisqu’il y a moins de concepts et de pièges à surveiller.
+
+## Le graphe en termes de backend
+
+Puisqu’il y a un graphe, il y aura des nœuds dessus, et différents types de nœuds ; le truc sympathique, c’est qu’il n’y a que 3 types de nœuds à connaître, ou que votre agent doit prendre en compte :
+
+- **Signal** - Il porte une valeur ; il a fait pas mal de bruit à sa sortie, avec des voix pour s’y opposer, mais progressivement tout le monde a capitulé, et il est devenu un ingrédient des 3 bibliothèques/frameworks les plus populaires en dehors de React, à tel point qu’il existe même une [proposition TC39](https://github.com/tc39/proposal-signals) pour l’ajouter au langage lui-même.
+- **Memo** - Le memo conserve un résultat en cache, à la manière d’[useMemo dans React](https://react.dev/reference/react/useMemo).
+- **Effect** - De par son nom, on dirait effectivement le fonctionnement d’[useEffect dans React](https://react.dev/reference/react/useEffect), et il agit à peu près comme lui, avec quelques changements subtils : il n’a pas de tableau de dépendances, SolidJS le gère automatiquement.
+
+Regardez le schéma ci-dessous : chaque bouton écrit dans un signal, et il y a aussi un memo et un effect dedans.
+
+<GraphPlayground />
+
+Chaque nœud a un propriétaire ; le propriétaire, c’est en gros le calcul qui tournait au moment où le nœud a été créé, et ces propriétaires forment un arbre. Quand un nœud parent est abandonné puis disposé, SolidJS nettoie aussi ses enfants et appelle leurs gestionnaires de callback `onCleanup` ; voilà comment fonctionne la concurrence structurée dans SolidJS : vous annulez une tâche, vous annulez aussi ses sous-tâches.
+
+```ts
+import { createSignal, createMemo, createEffect, flush } from "solid-js";
+
+const [price, setPrice] = createSignal(10);
+const [qty, setQty] = createSignal(3);
+const total = createMemo(() => price() * qty());
+
+createEffect(
+  () => total(), // compute: runs in the graph, records dependencies
+  value => console.log("total", value) // apply: the side effect
+);
+```
+En 2.0, un effect a deux parties. La première fonction est tracked. Elle renvoie une valeur. La seconde reçoit cette valeur et accomplit l’effet de bord. Elle peut renvoyer une fonction de nettoyage. Un effect 1.x à fonction unique échoue en développement. Le message est clair. J’en montre le texte intégral vers la fin de ce billet.
+
+## Les écritures sont mises en file, puis vidées par ordre de hauteur
+
+En 2.0, une écriture ne change pas ce que renvoient les lectures, du moins pas tout de suite. L’écriture met la valeur de côté, marque les abonnés et met en file une microtask :
+
+```ts
+setPrice(12);
+price(); // 10
+flush();
+price(); // 12
+```
+
+`schedule()` appelle `queueMicrotask(flush)` (c’est une fonction interne), une seule fois à chaque tick. Toutes les écritures effectuées pendant une exécution synchrone de votre code se combinent dans ce flush ; voilà pourquoi l’ancien mécanisme de batching séparé a disparu, le batching étant désormais le mécanisme par défaut. Dans les tests, si vous voulez voir une lecture immédiate, vous faites un `flush()`, mais c’est tout.
+
+Pour ce qui est du flush, c’est un tri topologique avec un tas : chaque memo a une hauteur, égale à un de plus que celle du memo le plus haut qu’il lit. Le flush parcourt le tas depuis la hauteur 0 vers le haut. Le memo s’exécute après toutes ses entrées. Chaque nœud dirty du graphe s’exécute une seule fois.
+
+Et la hauteur, c’est la profondeur du nœud dans la chaîne des lectures qui ont lieu. Un signal a une hauteur de 0.
+
+Dans le schéma ci-dessous, `net` et `tax` lisent `price` et `qty`, et `total` lit les deux. Le flush exécute d’abord `net` et `tax`, puis `total`. Un memo s’exécute toujours après toutes ses entrées.
+
+Regardez le schéma ci-dessous, il est relativement facile à comprendre.
+
+<WriteQueue />
+
+## Ce qu’est un nœud pending
+
+Le nom est parlant : un nœud en attente ; par exemple, dans le cas où il attend une promesse, c’est un nœud marqué comme pending dans le graphe.
+
+Ici, on renvoie une promesse depuis un memo :
+
+```ts
+const [id, setId] = createSignal(1);
+const user = createMemo(async () => {
+  const userId = id(); // read inputs before the first await
+  const res = await fetch(`/api/users/${userId}`);
+  return res.json();
+});
+```
+
+Quand vous déclenchez cela, `handleAsync` (fonction interne) voit un thenable, pas une valeur. Il stocke donc la promesse sur le nœud comme vol courant (en cours), et le nœud passe au statut pending. Si vous essayez de lire le nœud pending à cet instant, il lèvera une `NotReadyError`. L’erreur vient du nœud lui-même.
+Solid marque aussi les dépendants de ce nœud comme pending, donc impossible de les lire non plus. Et il ne réexécute ensuite plus ces dépendants tant que le nœud parent ne s’est pas résolu.
+
+Quand la lecture lève, le lecteur ne bloque pas, il ne reçoit pas non plus `undefined` ; si vous voulez une comparaison, c’est plus proche d’un `EAGAIN`. Le scheduler réexécute le lecteur quand l’entrée arrive. Dans les builds de production de SolidJS sur V8, le constructeur `NotReadyError` fixe `Error.stackTraceLimit` à 0. Le throw se produit à chaque lecture, sans aller scanner la pile. Très élégant.
+
+Quand la promesse du nœud pending finit par se résoudre, Solid vérifie d’abord que la promesse qui se résout appartient bien au « vol » courant, car que se passe-t-il si les données elles-mêmes ont changé ? Il veut s’assurer que les vieilles données ne s’affichent pas, puisqu’une autre promesse, issue d’un vol plus récent, est en cours ; voyez cela comme du versioning, seule la dernière version compte.
+Et si la promesse est la courante, Solid écrit la valeur comme n’importe quelle écriture typique, retire ensuite les marques pending du nœud et de ses dépendants, et programme un flush pour la file des microtasks. Le rejet est traité pareil, puisque l’erreur est elle aussi une valeur : elle est simplement enveloppée dans `StatusError`, qui garde l’erreur d’origine dans `cause`.
+
+Regardez le schéma ci-dessous pour voir ce qui se passe, et cliquez aussi sur ces boutons.
+<PendingNode />
+
+Un point à garder en tête : Solid n’enregistre les dépendances que jusqu’au premier await. Une lecture de signal après lui n’est pas suivie (en développement, vous obtenez un avertissement `UNTRACKED_READ_AFTER_AWAIT`), et s’il existe une lecture tardive qui tombe sur une ressource pending, le memo auquel elle appartient ne peut plus jamais réessayer. Pour l’éviter, en développement, Solid lève une erreur au lieu de rester suspendu, et vous ou votre agent pouvez la lire et corriger.
+
+## Les vols supplantés sont abandonnés, pas annulés
+
+Comme je l’expliquais à propos du vol le plus récent, qu’advient-il selon vous des requêtes déclenchées l’une après l’autre pour la même chose, alors qu’aucune n’est encore revenue ? Elles sont supplantées, mais pas annulées. Par défaut, « l’annulation » se résume à Solid qui ignore leurs données ; les requêtes continuent de tourner côté backend. Pour réellement les arrêter, et vous assurer qu’elles n’atteignent pas le backend ou que le backend les stoppe, vous devez leur ajouter un `AbortController`.
+
+Chaque exécution d’un calcul est un propriétaire. Quand une exécution plus récente remplace une exécution qui n’a jamais atteint l’écran, Solid la dispose et appelle son `onCleanup`. Enregistrez un `AbortController` avant le premier `await`, et cette disposition annule la requête :
+
+```ts
+const results = createMemo(async () => {
+  const q = query(); // tracked: read before the await
+  const ac = new AbortController();
+  onCleanup(() => ac.abort()); // runs when a newer run replaces this one
+  const res = await fetch(`/api/search?q=${q}`, { signal: ac.signal });
+  return res.json();
+});
+```
+
+J’ai mesuré les deux versions avec un typeahead. Il charge une requête, puis reçoit quatre frappes espacées de 10 ms. Chaque frappe appelle un faux fetch qui prend 50 ms.
+
+- Sans `onCleanup`, cinq fetch ont démarré et les cinq sont allés au bout. Solid a écarté trois des réponses quand elles sont arrivées.
+- Avec `onCleanup`, cinq fetch ont démarré, trois ont été avortés et deux se sont terminés : la première requête et la dernière.
+
+Dans les deux versions, l’effet de rendu a tourné deux fois, une fois pour chaque réponse conservée. L’écran n’a jamais montré les réponses écartées. La seule différence, c’est le travail effectué par le serveur.
+
+<SupersededFlights />
+
+Mieux vaut créer une fonction utilitaire pour vos appels async, afin que l’abort controller soit présent par défaut. Solid garde une exception : il ne nettoie pas les données encore affichées à l’écran même quand une exécution plus récente a commencé, puisque l’utilisateur les voit toujours ; elles ne sont mises à jour qu’à l’arrivée du remplacement.
+
+## Les frontières interceptent le pending et les erreurs
+
+Solid v2 compte deux frontières : `<Loading>` et `<Errored>` ; en v1, c’était `<Suspense>` et `<ErrorBoundary>`. Pour les erreurs, c’est assez proche du fonctionnement d’ErrorBoundary dans React. Quand une lecture est pending dans un nœud, ce n’est pas une erreur ; `<Errored>` ne s’affiche que lorsqu’une erreur survient.
+
+La frontière de chargement ressemble à ce que fait [Suspense dans React](https://react.dev/reference/react/Suspense).
+
+<BoundaryCatch />
+
+Deux fonctions lisent volontairement l’état non validé :
+
+- `isPending(() => user())` vaut vrai tant qu’une nouvelle réponse pour cette expression est en vol.
+- `latest(id)` renvoie la dernière valeur écrite tant que la retenue est ouverte.
+
+J’ai exécuté le memo ci-dessus avec un faux fetch de 50 ms et journalisé ce qu’un effect a vu, c’est plutôt chouette je dois dire :
+
+```text
+[61ms] effect saw user = Ada
+[61ms] isPending(user) = false  latest(id) = 1
+[91ms] --- setId(2)
+[92ms] isPending(user) = true  latest(id) = 2
+[142ms] effect saw user = Grace
+[142ms] isPending(user) = false  latest(id) = 2
+```
+
+L’effect n’a jamais vu de valeur vide ou à moitié chargée. Entre 92 ms et 142 ms, il affichait Ada.
+
+Et puis, s’il n’y a pas de `<Errored>` pour attraper l’erreur, Solid ne la journalisera pas pour continuer : l’erreur arrête alors le scheduler, et si vous faites cela, en build de développement, vous obtenez cette jolie erreur — ou votre agent l’obtient.
+
+```text
+[REACTIVITY_HALTED] An uncaught error halted the reactive system. No further updates will be processed. Handle errors with <Errored> or treat this as a crash.
+  in computed
+```
+
+Et une fois que cela s’est produit, Solid ignore toutes les écritures, y compris celles vers des signals sans rapport avec ce memo en échec, un peu comme un processus qui s’arrête. Vous devriez ajouter un `<Errored>` à la racine pour l’éviter, à l’image d’un gestionnaire d’exceptions de plus haut niveau dans un serveur ; sinon, une seule mauvaise réponse et votre application se fige.
+
+## Chaque changement est une transition
+
+La 1.x avait `startTransition` et `useTransition`. La 2.0 supprime les deux. Chaque changement est déjà une transition. Les règles sont relativement courtes :
+
+- Un changement, c’est une écriture, les écritures d’une action, ou une réponse async qui arrive.
+- Toutes les écritures d’un même tick synchrone ne forment qu’un seul changement.
+- Solid retient un changement quand celui-ci mettrait à l’écran un render effect qui lit des données async sans réponse encore disponible. Jusqu’à ce que la réponse arrive, l’écran garde sa frame.
+
+Je trouve que c’est un changement de taille, mais un très bon. Quand tout est une transition, il est relativement plus facile pour l’agent, et même pour votre modèle mental, de rester cohérent. Vous n’avez pas besoin de comprendre des masses de choses. Du moment que tout est une transition et que vous avez compris comment ça marche, le reste importe peu.
+
+Deux détails s’ensuivent. Premièrement, seuls les render effects retiennent. Un memo qu’aucun render effect ne lit peut rester pending pour toujours sans rien retenir. Un memo créé pendant une retenue ne s’y joint pas ; il la rejoint quand il lit une valeur retenue. Deuxièmement, les retenues se joignent par le graphe, pas par le temps. Deux écritures qui partagent une valeur async à l’écran se posent comme une seule frame. Deux écritures qui ne partagent rien arrivent séparément, même à un milliseconde d’écart.
+
+Solid regroupe les arrivées de la même manière que les écritures. J’ai créé 1 000 sources async. Chacune attend 20 à 29 ms sur son propre timer, et un effect les additionne toutes.
+
+- En 1.9, avec `createResource` et `createEffect`, l’effect a tourné 1 001 fois au premier chargement : une fois pour l’état vide, et une fois pour chaque ressource. Un changement de la clé partagée l’a fait tourner 1 000 fois de plus.
+- En 2.0, avec des memos async et un render effect, il a tourné une fois au premier chargement et une fois pour chaque changement.
+
+Cette paire de chiffres est, au passage, le dessin de la carte de partage de ce billet.
+
+<LandingBatch />
+
+Le coût, c’est l’autre face de la même règle. L’effect ne montre rien de nouveau tant que la plus lente des 1 000 sources n’a pas répondu. Pour une liste, c’est en général correct. Pour deux widgets sans aucun rapport sur une même page, non. La primitive suivante existe pour ce cas.
+
+## Quand attendre est un tort : createDeferred et rafraîchissements silencieux
+
+`createDeferred` était déjà présent en v1 et l’est toujours en v2, mais c’est un homme changé sous le même nom. Désormais, c’est un memo async qui peut être en retard, mais jamais en avance.
+
+J’ai connecté une source rapide (20 ms) et une source lente (200 ms) à un même signal, puis j’ai changé le signal une fois :
+
+- Avec les deux en `createMemo`, les deux widgets ont gardé l’ancienne valeur et changé ensemble, 202 ms après l’écriture.
+- Avec la source lente en `createDeferred`, le widget rapide a changé à 23 ms et le lent à 202 ms.
+
+D’une certaine manière, il est surtout là si vous ne voulez pas qu’une source lente retienne le reste de la page.
+
+<DeferredTimeline />
+
+## Actions optimistes et rollback
+
+Les mutations ne sont pas des lectures, alors Solid v2 leur réserve une primitive à part : `action()` enveloppe un générateur, et chaque appel s’exécute comme une transaction. Solid retient les écritures qu’elle contient jusqu’à ce que le corps soit revenu et que tout le travail entamé soit arrivé, et quand elle fait un `yield`, l’action attend une promesse puis rentre à nouveau dans sa transaction.
+
+`createOptimistic` et `createOptimisticStore` vous donnent des valeurs dont les écritures s’affichent aussitôt.
+```ts
+let saved = 0;
+const [count, setCount] = createOptimistic(() => saved);
+
+const save = action(function* (n: number) {
+  setCount(n); // shows now
+  yield api.save(n); // the transaction stays open
+  refresh(count); // read the source of truth again
+});
+```
+
+Avec un faux `api.save` qui rejetait après 50 ms, l’effect sur `count` a affiché ceci :
+
+```text
+[1ms] effect saw count = 0
+[3ms] effect saw count = 5
+[53ms] effect saw count = 0
+[53ms] action rejected: server said no
+```
+
+Si vous avez déjà écrit une saga, cette forme vous sera familière. C’est l’étape de compensation, moins le code que vous écriviez pour elle.
+
+<OptimisticAction />
+
+## Ce que cela coûte
+
+### Taille du bundle
+
+J’ai compilé chaque app avec `vite build` et mesuré le fichier JavaScript unique avec gzip (niveau 9) et brotli (qualité 11). J’ai aussi compilé deux autres apps. La première est un compteur à un seul bouton dans chaque version, comme plancher. La seconde est une version 2.0 de la liste avec seulement un memo async et `<Loading>` : pas d’action, pas de store optimiste, pas de `<Errored>`.
+
+<RankBars
+  bleed
+  title="Bundle client, gzip"
+  unit="KB"
+  rows={[
+    { label: "Compteur 1.9", value: 4.5 },
+    { label: "App de liste 1.9", value: 7.1 },
+    { label: "Compteur 2.0", value: 11.8, mark: "lilac" },
+    { label: "Liste 2.0, memo async uniquement", value: 16.0, mark: "lilac" },
+    { label: "App de liste 2.0", value: 37.4, mark: "rose", note: "5.3× l’app 1.9" },
+  ]}
+  caption="Tailles brutes et brotli des cinq mêmes builds : 11.4 / 4.1, 17.9 / 6.5, 29.0 / 10.9, 39.4 / 14.7 et 99.3 / 33.8 KB."
+/>
+
+L’essentiel de la taille vient du cœur réactif. J’ai vérifié les dépendances : `@solidjs/signals` pèse 90.2 KB des 99.3 KB du bundle brut, et `@solidjs/web` 7.5 KB. L’action, le store optimiste, `<Errored>` et `isPending` ajoutent encore 59.9 KB bruts par rapport au build à memo async seul. La majeure partie de la croissance vient donc du côté mutation, pas des lectures async. À vrai dire, je ne trouve toujours pas ça très grave.
+
+### Temps de rendu serveur
+
+Pour le serveur, j’ai demandé à Opus 5.5 de construire une entrée SSR pour chaque version, puis de rendre une liste de 1 000 lignes de deux façons :
+
+- Avec `renderToString`, les lignes étant déjà en mémoire.
+- Avec `renderToStream`, où les lignes viennent d’un loader async sous `<Loading>` (`<Suspense>` en v1.x). Le stream va dans un `Writable` Node jusqu’à sa fin.
+
+<BeforeAfterBars
+  title="Rendu serveur de 1 000 lignes"
+  unit="microsecondes"
+  beforeLabel="Solid 1.9"
+  afterLabel="Solid 2.0"
+  data={[
+    { label: "renderToString", before: 77.5, after: 144 },
+    { label: "renderToStream", before: 917, after: 765 },
+  ]}
+  caption="Médiane de cinq processus, chacun la médiane de 1 000 rendus après 200 rendus d’échauffement. Le temps du stream court jusqu’à la fin du Writable."
+/>
+
+Les deux résultats évoluent dans des directions opposées mais attendues. Le rendu en chaîne est 1.9 fois plus lent en v2.0 (pas la v1.9 cette fois 🙂) : 144 µs contre 77.5 µs. La page streamée avec données async est 17 % plus rapide : 765 µs contre 917 µs. La sortie 2.0 est aussi plus petite. Les clés d’hydratation sont passées de `data-hk="012"` à `_hk=120`, et la chaîne pour 1 000 lignes est passée de 44 128 à 37 169 octets. Les deux rendus restent très en dessous de la milliseconde pour 1 000 lignes. Attention au rendu en chaîne sur les grandes pages sans données async.
+
+### Temps de mise à jour
+
+Le micro-benchmark, c’est un signal avec 10 000 dépendants, dans Node, avec les builds navigateur des deux versions. Il y a deux formes. Dans la première, les dépendants sont 10 000 effects. Dans la seconde, ce sont 10 000 memos, et un effect les additionne. Le temps va de l’écriture à la fin du flush. En 1.9, une écriture hors batch exécute ses effects de manière synchrone. En 2.0, j’appelle `flush()`.
+
+<RankBars
+  title="Une écriture avec 10 000 dépendants"
+  unit="ms"
+  rows={[
+    { label: "1.9, 10 000 effects", value: 0.45 },
+    { label: "2.0, 10 000 effects", value: 1.02, mark: "rose", sub: "2.3× plus lent" },
+    { label: "1.9, 10 000 memos + 1 effect", value: 1.18 },
+    { label: "2.0, 10 000 memos + 1 effect", value: 1.67, mark: "rose", sub: "1.4× plus lent" },
+  ]}
+  caption="Médiane de cinq processus, chacun la médiane de 500 écritures après 100 écritures d’échauffement. Builds navigateur de production, dans Node."
+/>
+
+La 2.0 est plus lente sur cette forme. Chaque écriture en 2.0 est mise de côté, puis validée au flush, même quand rien n’est async. Les notes de conception du cœur réactif n’autorisent pas de validation directe pour chaque écriture. Elles nomment ce coût de validation le prix de la sémantique : les lectures ne doivent pas changer avant le flush. Une écriture qui atteint 10 000 effects coûte environ une milliseconde. Les vraies pages ont rarement autant de fan-out depuis un seul signal. Les miennes, non.
+
+Je ne pense pas que les microbenchmarks disent ce qui se passe dans une vraie app d’une belle envergure ; je les ai surtout faits pour voir quelques chiffres, et j’ai décidé de les partager ici.
+
+## Faire tourner du code 1.x sur 2.0
+
+Que se passe-t-il quand vous mettez à jour la version de la dépendance mais pas le code ? Au fait, des codemods existent déjà pour vous aider là-dessus, et votre agent peut lui aussi donner un coup de main.
+
+Le premier échec, c’est le chemin d’import :
+
+```text
+"./web" is not exported under the conditions ["solid", "module", "browser", "production", "import"] from package .../node_modules/solid-js
+```
+
+Quand j’utilise `@solidjs/web` à la place de `solid-js/web`, le compilateur s’arrête au premier attribut JSX supprimé :
+
+```text
+Error: `classList` on <li> was removed in Solid 2.0. Use `class` with an object or array instead: `class={{ active: isActive() }}` or `class={["base", { active: isActive() }]}`. (28:21)
+```
+
+Après ça, le bundler signale chaque export supprimé :
+
+```text
+[MISSING_EXPORT] "createResource" is not exported by "node_modules/solid-js/dist/solid.js".
+[MISSING_EXPORT] "ErrorBoundary" is not exported by "node_modules/solid-js/dist/solid.js".
+[MISSING_EXPORT] "Suspense" is not exported by "node_modules/solid-js/dist/solid.js".
+```
+
+`batch`, `startTransition`, `on`, `produce`, `createComputed` et `createMutable` ont aussi disparu des exports 2.0. `solid-js/store` s’appelle désormais `solid-js`. Du code qui compile peut quand même échouer à l’exécution en développement. Ces messages proviennent du build de développement :
+
+```text
+[MISSING_EFFECT_FN] createEffect requires both a compute function and an effect function. Use `createEffect(() => signal(), value => doWork(value))`. If you want a derived value, use `createMemo`. If you want a one-shot side effect, just call the function directly.
+
+[REACTIVE_WRITE_IN_OWNED_SCOPE] Writing to reactive state inside an owned scope (component, computation) is not allowed. Move the write outside or set the `ownedWrite` option if this is intentional. (in computed)
+
+[STRICT_READ_UNTRACKED] Reactive value read directly in <Title> will not update. Move it into a tracking scope (JSX, a memo, or an effect's compute function).
+```
+
+- Le premier vient d’un `createEffect` avec une seule fonction.
+- Le second vient de l’habitude 1.x consistant à écrire `createMemo(() => setDoubled(count() * 2))`.
+- Le troisième est un avertissement, pas une erreur. Il vient d’un composant qui déstructure ses props.
+
+Chaque message renvoie vers sa page dans la référence des diagnostics. J’aimerais que tous les frameworks fassent pareil. 👑
+
+Les fonctions serveur font partie du changement : en 2.0, le runtime `"use server"` fait partie de `@solidjs/web`.
+
+## Sources
+
+- [Billet de lancement de Solid 2.0](https://www.solidjs.com/blog/solid-2-0-the-long-hold/)
+- [Guide de migration de Solid 2.0 (MIGRATION.md)](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/MIGRATION.md)
+- [RFC 05 : les données async](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/05-async-data.md)
+- [RFC 06 : actions et mises à jour optimistes](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/06-actions-optimistic.md)
+- [RFC 10 : fonctions serveur](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/10-server-functions.md)
+- [RFC 12 : SSR et l’échange HTTP](https://github.com/solidjs/solid/blob/solid-js%402.0.3/documentation/solid-2.0/12-ssr-http.md)
+- [Règles async : les fondamentaux](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/docs/RULES-FUNDAMENTALS.md)
+- [Forme des nœuds et disposition du chemin chaud (NODE-SHAPE.md)](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/docs/NODE-SHAPE.md)
+- [Aide-mémoire de Solid 2.0](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/solid/CHEATSHEET.md)
+- [`async.ts` : handleAsync et statut pending](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/async.ts)
+- [`heap.ts` : le tas trié par hauteur](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/heap.ts)
+- [`scheduler.ts` : schedule et flush](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/scheduler.ts)
+- [`action.ts` : action](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/action.ts)
+- [`guesses.ts` : écritures optimistes](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/guesses.ts)
+- [`error.ts` : NotReadyError](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/core/error.ts)
+- [`deferred.ts` : createDeferred](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/deferred.ts)
+- [`affects.ts` : affects](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/signals/src/affects.ts)
+- [Liste des diagnostics de Solid 2.0 (diagnostics.json)](https://github.com/solidjs/solid/blob/solid-js%402.0.3/packages/solid/diagnostics.json)
+- [solid-js sur npm](https://www.npmjs.com/package/solid-js)
+- [Documentation de Solid](https://docs.solidjs.com)

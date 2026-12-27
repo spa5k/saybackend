@@ -1,0 +1,172 @@
+---
+title: "SayBackend、描き直す：紙とマーカーとペン"
+seoTitle: "SayBackend リデザイン：紙、マーカー、ペン"
+description: "SayBackendの新しい見た目。1つのフィルタを使った素のSVGで描く図、チャートライブラリの廃止、テーマごとの色、そして各投稿ごとに手作りしたシェアカード。"
+date: "2026-11-20"
+slug: "saybackend-redesign-paper-marker-pen"
+ogImage: "/images/2026-redesign-og.png"
+tags:
+  - "changelog"
+  - "design"
+  - "svg"
+  - "css"
+  - "cloudflare-workers"
+---
+
+import { NumberBand } from "@/components/paper/NumberBand";
+import {
+  FooterBand,
+  MarkerEdge,
+  SceneBand,
+  SceneWall,
+  SubjectColours,
+  ThreeLayers,
+} from "@/components/react/blog/redesign/RedesignFigures";
+
+このサイトは、どこかのダッシュボードと同じ見た目のチャートを並べた、文字の壁になっていました。自分のノートのように読めるページが欲しかったのです。文章は少なく、数字は大きく、仕組みを示す図があるページを。
+
+この投稿は、そのリデザインの変更履歴であり、実装方法のメモです。
+
+## 3つのレイヤー
+
+各ページと各図は、同じ3つのレイヤーでできています。**紙（Paper）**は温かみのある背景で、図が置かれる場所には薄いプラス印が入ります。**マーカー（Marker）**は塗りつぶされた各図形で、平面的で淡い色合いに荒いエッジが付きます。**ペン（Pen）**は自分だけの部分です。手書きの注記、矢印、ある1つの数字を囲む円。
+
+<ThreeLayers />
+
+ペンレイヤーへの制限が最も重要です。1つの図には注記を1つだけ許し、その注記が結果を指し示します。注記が2つあると、読者はどこを見ればよいかわからなくなります。
+
+## 1つのフィルタがマーカーを作る
+
+荒い図形を手描きしたわけではありません。各図形は通常のSVGの `rect` や `path` であり、1つのフィルタがそのすべてにマーカー風の見た目を与えます。
+
+<MarkerEdge />
+
+フィルタはノイズを2回適用します。細かいノイズはアルファマスクとなり、塗りから少しインクを奪うので、色合いがフラットになりません。その後、粗いノイズがピクセルをわずかに移動させ、真っ直ぐなエッジが真っ直ぐでなくなります。
+
+```xml
+<filter id="pp-marker" x="-6%" y="-6%" width="112%" height="112%">
+  <!-- 1. fine grain: take a little ink out of the fill -->
+  <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="grain" />
+  <feColorMatrix in="grain" type="luminanceToAlpha" result="alpha" />
+  <feComposite in="SourceGraphic" in2="alpha" operator="arithmetic"
+    k1="0" k2="1" k3="-.15" k4="0" result="inked" />
+  <!-- 2. coarse noise: move the pixels, so the edge is rough -->
+  <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="warp" />
+  <feDisplacementMap in="inked" in2="warp" scale="2.8"
+    xChannelSelector="R" yChannelSelector="G" />
+</filter>
+```
+
+サイトのシェルがこのフィルタを1回レンダリングします。図形は `filter="url(#pp-marker)"` でオプトインします。シードは固定されているので、図は読み込むたびに、またシェアカードごとに同じ見た目になります。
+
+## チャートライブラリなし
+
+<NumberBand value="7" note="and no new one added">
+  チャート・ダイアグラムのパッケージを削除しました。各図は現在、SVGを返す小さなReactコンポーネントです。
+</NumberBand>
+
+以前の投稿では4つの異なるチャート・ダイアグラムライブラリを使っており、それぞれが独自の見た目を持ち込んでいました。`recharts`、Reactラッパーと日付アダプタを含む `chart.js`、`@tanstack/charts`、`@xyflow/react`、`d3-scale` を削除しました。
+
+代わりに用意したのは小さな図コンポーネントのセットです。ビフォーアフターのバー、ランク付きバー、セグメントバー、折れ線の図、ドットマトリクス、ブロックの行。どれも合わないときは、投稿が独自の図を持ちます。メカニズムの図ではそれが普通のケースで、この投稿の図はまさにその種の描画です。
+
+何を描くかを決めるルールが1つあります。図は投稿のメカニズムを示さなければなりません。何を再利用するのか、フックがどこで動くのか、テキストをどこで切るのか。どの投稿にも使える図は、間違った図です。
+
+## 1テーマにつき1色
+
+投稿はタグから色を得ます。その色は投稿に付いて回り、ホームページ、投稿リスト、ヒーロー、シェアカードに現れます。
+
+<SubjectColours />
+
+図の中では、色はもう1つの役割を持ちます。砂色はベースラインです。「before」や「その他」を示します。1つの色合いが主題です。2つ目の色合いが現れるのは、図に2つ目の主題があるときだけです。
+
+## ホームページ
+
+ホームページには3つの部分があります。最新の投稿が、その図とともに先頭にきます。その下にはタイルのグリッドがあり、各タイルはその投稿の図を表示します。最後はタイムラインです。描かれた線の上に、投稿ごとに1つの正方形が、その主題の色で並びます。
+
+タイル内の図は投稿のヒーロー図で、`viewBox` によって切り取られます。切り抜きは図ごとにテーブルで管理しています。1つの固定切り抜きでは、ほとんどの図がひどく切れてしまったからです。
+
+## 手作りのシェアカード
+
+各投稿には独自のシェアカードがあります。カードは1200 × 630の1つのHTMLファイルで、カードのために書かれた短いタイトルと、投稿のメカニズムの図を持ちます。レイアウトとフォントは共有のスタイルシートが担います。
+
+投稿データからカードを量産するスクリプトも試しました。すべてのカードが同じようになったので、削除しました。今は各カードを手で書き、headless Chromeが書き出します:
+
+```sh
+chrome --headless=new --hide-scrollbars --allow-file-access-from-files \
+  --window-size=1200,630 \
+  --screenshot=public/images/my-post-og.png \
+  "file://$PWD/design/og/my-post-og.html"
+```
+
+今回のリデザインでは、19枚すべてのカードを新しい紙と色に移し、再び書き出しました。
+
+## 見た目の合うコメント欄
+
+コメントはgiscusで動いており、別オリジンのフレーム内にレンダリングされます。標準テーマでは別のサイトのように見えたため、同じカラートークンからライトとダークの2つのテーマを書きました。
+
+giscusはカスタムテーマをCORS付きのスタイルシートとして読み込みます。ここでは静的ファイルにそのようなヘッダがないため、サイトの前段にあるWorkerが2つのファイルを返します:
+
+```ts
+const giscusTheme = giscusThemes.get(pathname)
+if (giscusTheme) {
+  return new Response(giscusTheme, {
+    headers: {
+      'Content-Type': 'text/css; charset=utf-8',
+      'Access-Control-Allow-Origin': 'https://giscus.app',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  })
+}
+```
+
+読者がサイトのテーマを切り替えると、ページはフレームへもう一方のスタイルシートを指定した `setConfig` メッセージを送ります。
+
+## 動くヘッダー
+
+各投稿のヘッダーには、その投稿専用の線画があります。図は投稿のメカニズムを示し、動きます。これがこのページ最上部の図です。真っ直ぐな線が手描き風の線に変わります。
+
+<SceneBand slug="saybackend-redesign-paper-marker-pen" caption="Move the pointer across the drawing. It moves the point where the lines change." />
+
+図は1つの関数です。時刻とポインタ位置を受け取り、SVGパスのリストを返します。
+
+```ts
+type Shape = { d: string; k: ShapeKind; c?: MarkName }
+type Scene = (time: number, pointer: number | null) => Array<Shape>
+```
+
+サーバーは時刻ゼロでこの関数を呼び出し、そのフレームを素のSVGとして送ります。そのため、スクリプトが動く前から図が存在します。ブラウザでは、ループが1秒間に30回関数を呼び出し、各パスの `d` だけを変更します。要素の追加や削除は行いません。
+
+静けさを保つルールが3つあります。図は画面内に表示されている間しか動きません。動きをオフにした読者には静止したままです。そしてテキストを含まないので、タイトルと競合することは決してありません。
+
+<SceneWall />
+
+これらの線はマーカーではなくペンです。フィルタを通らないため、安価に動かせます。
+
+## 変化するフッター
+
+フッターにも図があります。投稿ページではヘッダーの図がそのまま使われ、ページは始まった場所で終わります。その他のページでは、3種類の線画のうちの1つが使われます。1本に合流する線、稜線、あるいは等高線。ページのパスが図を選ぶので、1つのページは常に同じ図を表示します。
+
+<FooterBand />
+
+## インスピレーション
+
+この見た目は無から始まったわけではありません。3つのサイトが方向を定めました。
+
+- [vincent.build](https://vincent.build/openclaw-ci-cost-reduction/)。そこの1つの投稿が、技術記事にどれほど少ない文章で足りるか、そして大きなヘッダーがどれほどのスペースを占められるかを見せてくれました。
+- [Armin Ronacherのサイト](https://ronacher.eu/)。整然として静かで、ページ上の何も飾りのために存在していません。
+- Anthropicのリサーチページ、たとえば [Economic Index](https://www.anthropic.com/economic-index) や [Teaching AI to build scientific models](https://www.anthropic.com/research/teaching-ai-to-build-scientific-models)。図はフラットで淡く、一部の図はページ幅いっぱいを使い、ヘッダーはわずかに動きます。
+
+最初のバージョンはAnthropicのページに似すぎていました。そこで紙、色、線を変え、ページが自分のものになるまで調整しました。ペンは黒になり、色合いはより淡くなり、各投稿が独自の図を得ました。
+
+## 参考文献
+
+- MDNの [`feTurbulence`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feTurbulence) と [`feDisplacementMap`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feDisplacementMap)。マーカーのエッジを支える2つのフィルタプリミティブです。
+- [giscus advanced usage](https://github.com/giscus/giscus/blob/main/ADVANCED-USAGE.md)。カスタムテーマと `setConfig` メッセージについて。
+
+## 制限事項
+
+- スマートフォンでは図はフルサイズのまま横向きにスクロールします。誰にも読めない小さなラベルより、この選択をしました。
+- コメントのフレームはシステムフォントを使います。サイトのフォントはフレーム内では読み込まれません。
+- 荒いエッジはフィルタによるもので、フィルタは図形が変わるたびに再実行されます。そのため、フィルタの中で動く図形はありません。マーカーの図は1つのレイヤーとしてフェードインし、動くのはペンの線だけです。
+
+これらすべてのルールはリポジトリ内に、コードの横にある短いデザインガイドとしてまとめられています。次の投稿は同じ土台から始められます。

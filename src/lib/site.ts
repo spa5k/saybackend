@@ -1,3 +1,6 @@
+import { LOCALE_META, localizedBlogHref } from '@/lib/i18n'
+import type { UiLocale } from '@/lib/i18n'
+
 export const SITE = {
   title: 'SayBackend',
   description:
@@ -44,6 +47,13 @@ type SeoInput = {
   title: string
   description: string
   path: string
+  /** Overrides the canonical URL derived from `path` (used for untranslated
+   * localized pages, which must point at their English original). */
+  canonical?: string
+  /** hreflang alternates; already-resolved absolute URLs. */
+  alternates?: Array<{ hrefLang: string; href: string }>
+  /** UI locale for og:locale; defaults to English. */
+  locale?: UiLocale
   markdownPath?: string
   image?: string
   type?: 'website' | 'article'
@@ -60,6 +70,9 @@ export function seo({
   title,
   description,
   path,
+  canonical,
+  alternates,
+  locale = 'en',
   markdownPath,
   image = '/images/blog.png',
   type = 'website',
@@ -71,7 +84,7 @@ export function seo({
   author = 'Kamran Tahir',
 }: SeoInput) {
   const canonicalPath = path === '/' || path.endsWith('/') ? path : `${path}/`
-  const canonical = new URL(canonicalPath, SITE.origin).href
+  const canonicalHref = canonical ?? new URL(canonicalPath, SITE.origin).href
   const socialImage = new URL(image, SITE.origin).href
   const suffix = ` | ${SITE.title}`
   // Keep titles within the ~60-character display limit: only add the brand
@@ -98,8 +111,8 @@ export function seo({
       { name: 'description', content: description },
       { name: 'robots', content: robots },
       { property: 'og:type', content: type },
-      { property: 'og:locale', content: 'en_US' },
-      { property: 'og:url', content: canonical },
+      { property: 'og:locale', content: LOCALE_META[locale].ogLocale },
+      { property: 'og:url', content: canonicalHref },
       { property: 'og:title', content: documentTitle },
       { property: 'og:description', content: description },
       { property: 'og:image', content: socialImage },
@@ -139,14 +152,19 @@ export function seo({
           ]
         : []),
       { name: 'twitter:card', content: 'summary_large_image' },
-      { name: 'twitter:url', content: canonical },
+      { name: 'twitter:url', content: canonicalHref },
       { name: 'twitter:title', content: documentTitle },
       { name: 'twitter:description', content: description },
       { name: 'twitter:image', content: socialImage },
       { name: 'twitter:image:alt', content: documentTitle },
     ],
     links: [
-      { rel: 'canonical', href: canonical },
+      { rel: 'canonical', href: canonicalHref },
+      ...(alternates ?? []).map((alternate) => ({
+        rel: 'alternate',
+        hreflang: alternate.hrefLang,
+        href: alternate.href,
+      })),
       ...(markdownPath
         ? [
             {
@@ -167,6 +185,38 @@ export function seo({
         ]
       : [],
   }
+}
+
+/**
+ * hreflang alternates for a blog post across the given locales. `locales`
+ * should include English plus every locale with a real translation;
+ * `x-default` always points at the English original.
+ */
+export function blogAlternates(slug: string, locales: Array<UiLocale>) {
+  const entries = locales.map((locale) => ({
+    hrefLang: LOCALE_META[locale].htmlLang,
+    href: new URL(localizedBlogHref(locale, slug), SITE.origin).href,
+  }))
+  return [
+    ...entries,
+    {
+      hrefLang: 'x-default',
+      href: new URL(localizedBlogHref('en', slug), SITE.origin).href,
+    },
+  ]
+}
+
+/** hreflang alternates for the blog index across the given locales. */
+export function blogIndexAlternates(locales: Array<UiLocale>) {
+  const entries = locales.map((locale) => ({
+    hrefLang: LOCALE_META[locale].htmlLang,
+    href: new URL(locale === 'en' ? '/blog/' : `/${locale}/blog/`, SITE.origin)
+      .href,
+  }))
+  return [
+    ...entries,
+    { hrefLang: 'x-default', href: new URL('/blog/', SITE.origin).href },
+  ]
 }
 
 export function toIsoDateTime(date: string) {

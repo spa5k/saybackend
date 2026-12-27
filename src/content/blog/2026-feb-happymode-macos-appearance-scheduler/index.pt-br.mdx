@@ -1,0 +1,243 @@
+---
+title: "happymode: um pequeno app de menu bar do macOS que mantém o Dark Mode no horário"
+seoTitle: "happymode: agende o Dark Mode do macOS automaticamente"
+description: "Bastidores do happymode: um app nativo de menu bar do macOS que troca a aparência pelo nascer/pôr do sol ou por horários customizados, sem APIs externas."
+date: "2026-02-28"
+slug: "happymode-macos-appearance-scheduler"
+oldPath: "12-happymode-macos-appearance-scheduler"
+ogImage: "/images/happymode-appearance-og.png"
+tags:
+  - "macos"
+  - "swift"
+  - "swiftui"
+  - "appkit"
+  - "menu-bar"
+  - "dark-mode"
+  - "light-mode"
+  - "sunrise"
+  - "sunset"
+  - "corelocation"
+  - "apple-events"
+  - "applescript"
+  - "automation-permissions"
+  - "login-items"
+  - "service-management"
+  - "developer-tools"
+faqs:
+  - question: "O que o happymode faz?"
+    answer: "happymode é um app nativo de menu bar do macOS que alterna a aparência do sistema entre Light e Dark automaticamente, seja pelo nascer/pôr do sol na sua localização, seja por horários diários customizados."
+  - question: "O happymode chama uma API externa para nascer/pôr do sol?"
+    answer: "Não. O nascer e o pôr do sol são calculados localmente, no dispositivo, com matemática solar. A localização serve apenas para obter as coordenadas."
+  - question: "Por que o happymode precisa da permissão de Automação?"
+    answer: "A aparência do macOS é alternada via Apple Events (System Events). Isso exige conceder ao app a permissão de Automação para que ele possa mudar a configuração de aparência do sistema."
+  - question: "O que acontece na noite polar ou no sol da meia-noite?"
+    answer: "Se não há nascer ou pôr do sol em um dado dia, o happymode classifica o dia como always-dark ou always-light e ajusta o comportamento de acordo, com indicadores claros na UI."
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+
+import MenuBarShot from "./menu.png";
+import GeneralShot from "./general-settings.png";
+import ScheduleShot from "./schedule-settings.png";
+import PermissionsShot from "./permissions-settings.png";
+import ArchitectureDiagram from "./happymode-architecture.svg?url";
+
+<GitHubRepoCard
+  repo="happytoolin/happymode"
+  title="happytoolin/happymode"
+  description="Source code, releases, and install docs live on GitHub."
+/>
+
+## Por que não usar simplesmente o “Auto” do macOS (ou o NightOwl)?
+
+Eu tentei.
+
+Em algumas das minhas máquinas, a troca de aparência **Auto** embutida no macOS simplesmente… não era confiável. Às vezes não mudava quando deveria, e às vezes parecia que “funcionava até que não funcionava mais”.
+
+Eu também testei o **NightOwl**. É um ótimo app, mas para o que eu queria ele parecia:
+
+- um pouco inconsistente (no meu setup), e
+- configurável demais (muitos ajustes para um problema que eu queria ver resolvido sem drama).
+
+Então construí algo simples de propósito:
+
+- sem atalhos globais / hotkeys
+- sem automações além de “trocar na hora certa”
+- sem APIs externas
+
+## Por que criei o happymode
+
+Eu queria que meu Mac alternasse entre Light e Dark automaticamente — e queria que isso parecesse “nativo”, não um daemon de segundo plano com uma dúzia de ajustes.
+
+Minha lista de desejos pessoal era bem pequena:
+
+- **Sem serviços externos** (sem chamadas de API de “clima”, sem rastreamento, sem contas).
+- **Horários previsíveis** (baseados no sol ou em horários exatos que eu escolho).
+- **UX consciente de permissões** (o macOS pode ser rigoroso com Localização + Automação).
+- **Menu bar primeiro** (rápido, discreto e fora do caminho).
+
+Isso virou o **happymode**: um app de menu bar que troca a aparência usando **nascer/pôr do sol** (com cálculo local) ou **horários diários customizados**.
+
+<Callout type="info">
+  O loop é simples de propósito: obter uma coordenada (ou usar a manual),
+  calcular a próxima transição e trocar a aparência quando o relógio cruzar
+  esse momento.
+</Callout>
+
+## Arquitetura de relance
+
+<img
+  src={ArchitectureDiagram}
+  alt="Diagrama de arquitetura: localização -> motor de agendamento solar/customizado -> aplicar aparência -> menu bar + UI de configurações"
+  loading="lazy"
+/>
+
+Em linhas gerais:
+
+- **UI de menu bar** (popover com clique esquerdo + menu de contexto com clique direito)
+- **Janela de configurações** com painéis dedicados (General, Schedule, Location, Permissions, About)
+- **ThemeController** que:
+  - resolve a localização (ou usa coordenadas manuais)
+  - calcula transições de nascer/pôr do sol ou horários customizados
+  - atualiza a contagem regressiva / rótulo de “próxima troca”
+  - aplica a mudança de aparência
+
+## Agendamento: nascer/pôr do sol sem nenhuma chamada de API
+
+Agendas solares parecem “simples” até você esbarrar nos casos extremos:
+
+- O usuário nega a localização.
+- O usuário está viajando (o fuso horário muda).
+- Você está em regiões com **noite polar** (sem nascer do sol) ou **sol da meia-noite** (sem pôr do sol).
+
+O happymode faz o cálculo de nascer/pôr do sol localmente.
+Se o nascer ou o pôr do sol não existe para um dia, ele classifica o dia como **always-dark** ou **always-light** e mostra isso na UI em vez de falhar em silêncio.
+
+Aqui está o formato dessa lógica (simplificado):
+
+```swift
+enum SolarDayType {
+  case normal(sunrise: Date, sunset: Date)
+  case alwaysDark
+  case alwaysLight
+}
+```
+
+<Callout type="default" title="Small modeling tip">
+  Se você estiver construindo qualquer coisa baseada em tempo: modele “o evento
+  não existe” explicitamente. Isso mantém sua lógica de agendamento honesta,
+  especialmente em situações estranhas de calendário/latitude.
+</Callout>
+
+## Agendamento: horários diários customizados (Light às X, Dark às Y)
+
+O modo solar é ótimo para “configurar e esquecer”, mas às vezes você quer “Dark às 19h, sempre”.
+
+O agendamento customizado gira em torno de dois horários diários de transição:
+
+- um horário de **Light**
+- um horário de **Dark**
+
+O scheduler encontra:
+
+1. o evento passado mais recente (que diz o estado atual), e
+2. o próximo evento futuro (que diz a próxima transição).
+
+O importante é tratar casos como:
+
+- O horário de Light é depois do de Dark (atravessa a meia-noite)
+- os dois eventos acontecem no mesmo dia
+- o usuário define horários idênticos por acidente (agenda inválida)
+
+## Trocando de fato a aparência do macOS (e as permissões)
+
+No macOS, mudar a aparência do sistema programaticamente passa pelo **System Events**.
+Isso significa que o happymode precisa da **permissão de Automação**.
+
+Quando a permissão está ausente, o happymode não finge que está tudo bem — ele mostra um aviso claro e aponta para a tela certa dos Ajustes do Sistema.
+
+O mecanismo é entediante de propósito: um comando AppleScript que alterna o `dark mode`:
+
+```applescript
+tell application "System Events"
+  tell appearance preferences
+    set dark mode to true
+  end tell
+end tell
+```
+
+<Callout type="warning">
+  A permissão de Automação é necessária para alternar a aparência. A permissão
+  de Localização só é necessária para o nascer/pôr do sol automático por
+  coordenadas detectadas (você ainda pode usar coordenadas manuais ou horários
+  customizados sem ela).
+</Callout>
+
+## UI: menu bar primeiro, configurações quando você precisa
+
+### Popover do menu bar
+
+<Picture
+  src={MenuBarShot}
+  alt="popover do menu bar do happymode mostrando Auto/Light/Dark e contagem regressiva da próxima troca"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+O popover é a principal superfície de controle:
+
+- alternar entre `Auto`, `Light` e `Dark`
+- no modo Auto, escolher `Sunrise/Sunset` ou `Custom Times`
+- ver o que vem a seguir (contagem regressiva + horários de hoje)
+
+### Configurações: General, Schedule, Permissions
+
+<Picture
+  src={GeneralShot}
+  alt="configurações gerais do happymode"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={ScheduleShot}
+  alt="configurações de agenda do happymode com pré-visualização semanal"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={PermissionsShot}
+  alt="configurações de permissões do happymode para Localização e Automação"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## Atualizações: simples, transparentes e com rate limit
+
+Frameworks de auto-update são ótimos, mas para este app mantive a verificação de atualizações simples:
+
+- verificar as **GitHub Releases** em busca da tag mais recente
+- limitar verificações automáticas a **uma vez por dia**
+- permitir uma ação manual de **“Check for Updates…”**
+
+Isso basta para um utilitário pequeno — e mantém toda a história de atualização visível e depurável.
+
+## Instalação e código-fonte
+
+- Homebrew: `brew tap happytoolin/happytap` e depois `brew install --cask happymode`
+- Código-fonte: `happytoolin/happymode` no GitHub
+
+<Callout type="warning" title="Not notarized (yet)">
+  O happymode atualmente não é notarizado. Na primeira execução, o Gatekeeper do
+  macOS pode bloqueá-lo. Se isso acontecer, use **System Settings → Privacy &amp;
+  Security → Open Anyway**, ou remova o atributo de quarentena:
+</Callout>
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/happymode.app"
+```
+
+Se você constrói utilitários macOS para si mesmo, recomendo fortemente o caminho do menu bar: você ganha interações rápidas, área de superfície mínima e uma UX que parece em casa no macOS.

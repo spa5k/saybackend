@@ -1,0 +1,558 @@
+---
+title: "Análise estática para a era do slop de IA"
+description: "Como transformei erros repetidos de código escrito por IA em regras do Oxlint, medi a bagunça existente e fiz os arquivos tocados limparem os próprios avisos."
+date: "2026-08-29"
+slug: "lint-ai-generated-code"
+ogImage: "/images/lint-ai-generated-code-og.png"
+draft: false
+tags:
+  - "ai-coding"
+  - "linting"
+  - "oxlint"
+  - "typescript"
+  - "code-quality"
+  - "developer-tools"
+faqs:
+  - question: "O lint pode conter o slop de código gerado por IA?"
+    answer: "Ele consegue barrar regressões mecanicamente reconhecíveis e medir smells conhecidos. Não consegue julgar, sozinho, intenção de produto, posse de estado ou arquitetura."
+  - question: "Toda regra nova de lint deveria ser um erro?"
+    answer: "Não. Regras sem nenhuma ocorrência são boas candidatas a erro. Achados existentes de alto volume devem começar como avisos ou usar uma baseline, para que a regra continue crível."
+  - question: "Por que usar lint type-aware para código gerado por IA?"
+    answer: "Regras type-aware pegam verificações e asserções redundantes que parecem defensivas, mas contradizem fatos já provados pelo sistema de tipos."
+  - question: "Como reduzir um backlog grande de avisos?"
+    answer: "Faça os arquivos staged passarem com avisos negados. O autor responde pelos avisos dos arquivos que toca, enquanto arquivos legados não relacionados ficam fora da mudança."
+---
+
+import Callout from "@/components/mdx/Callout";
+import { DecisionList } from "@/components/paper/Lists";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { PatchGate } from "@/components/react/blog/lint/PatchGate";
+import { RankBars } from "@/components/paper/RankBars";
+import { ShareGrid } from "@/components/paper/ShareGrid";
+
+## Introdução
+
+Eu uso agentes de codificação bastante. Recentemente, enquanto trabalhava em um construtor de workflows grande em TypeScript, notei que estava revisando o mesmo código ruim de novo e de novo. O código compilava. Os testes passavam. Ainda assim, parecia que ninguém tinha lido aquilo.
+
+Havia guards em torno de estados impossíveis, casts para tipos que o TypeScript já conhecia e um `useEffect` novinho em folha sempre que dois valores precisavam ficar sincronizados. Eu também ficava recebendo arquivos minúsculos, estado de loading manual ao lado de mutations e componentes controlados por uma pilha de props booleanas. Cada escolha parecia razoável se você lesse só as cinco linhas ao redor. Esse é o tipo de slop irritante. A aplicação roda, o pull request parece movimentado, e você paga a conta três meses depois.
+
+Minha primeira correção foi adicionar mais instruções. Ajudou por um tempo. Então uma tarefa mais longa abriu um arquivo antigo, copiou os mesmos padrões e voltamos à estaca zero. Por isso movi as partes mecânicas para o Oxlint. Este post é sobre o que funcionou, o que deu errado e as regras que mantive depois de rodá-las contra o repositório real.
+
+<Callout type="info">
+  Eu só apliquei lint em erros em que a sintaxe ou a informação de tipos davam boa evidência.
+  Arquitetura e intenção de produto continuam na revisão.
+</Callout>
+
+## Por que o `CLAUDE.md` não foi suficiente
+
+Muitas dessas regras já estavam no `CLAUDE.md` e nas skills do nosso repositório. O agente podia citar a regra de volta para mim e ainda assim gerar exatamente o padrão que ela proibia. Um arquivo de agente deixa uma regra disponível para o modelo. Se ele segue essa regra ainda depende dos arquivos que abriu, do prompt e do que sobreviveu a uma janela de contexto longa.
+
+O repositório também dava exemplos ruins para ele. Abra um arquivo cheio de estado pending espelhado, `fetch` cru ou `as unknown as`, e o agente vê código concreto que compilou e passou por revisão antes. Esse exemplo é fácil de continuar. A frase no `CLAUDE.md` está em outro lugar. Deixar o arquivo do agente maior melhorou as chances, mas o patch ruim continuava sendo código válido.
+
+<PatchGate />
+
+O lint roda depois que o código é gerado. O mesmo nó da AST recebe o mesmo erro, tenha ele vindo do Claude, do Cursor, de outro modelo ou de mim.
+
+Eu mantive os arquivos de agente. Eles continuam sendo o lugar certo para explicar intenção e nomear a abstração preferida. Para cada instrução que eu conseguia testar mecanicamente, adicionei uma regra também. Agora a explicação mora no `CLAUDE.md`, e o gate roda localmente e no CI.
+
+## Comece pelo seu próprio slop
+
+Eu não comecei com todos os presets estritos que consegui encontrar. Comecei pelos comentários de revisão que já tinha escrito mais de uma vez. Minha lista incluía elementos de UI crus em vez de primitivas do design system, estado derivado sincronizado por effects, estado de mutation manual, query keys ad hoc, módulos minúsculos e megacomponentes controlados por props booleanas. Alguns eram fáceis de detectar. Outros precisavam de contexto de produto que um linter nunca terá.
+
+Um `<button>` fora do design system é um fato de AST. Uma variável `useState(false)` chamada `isPending` ao lado de uma mutation é um sinal local forte. Uma função com complexidade ciclomática 34 é mensurável. Por exemplo, o linter não consegue saber se a busca deve disparar a cada tecla digitada. Ele também não decide se um reset pertence ao `key={id}` ou ao evento que mudou o ID.
+
+Dividi a lista em três classes antes de escrever as regras:
+
+<DecisionList
+  rows={[
+    { need: "Regressão mecânica", pick: "Erro", why: "Sintaxe ou o grafo de imports são evidência suficiente." },
+    { need: "Smell mensurável existente", pick: "Aviso mais ratchet", why: "O sinal é útil, e existe um backlog." },
+    { need: "Intenção ou arquitetura", pick: "Revisão ou testes", why: "A resposta correta depende do comportamento." },
+  ]}
+/>
+
+Com ratchet, quero dizer que a contagem atual pode ficar como está por enquanto, mas não pode subir. Quando alguém corrige um aviso, a contagem aceita desce junto.
+
+Essa divisão importou mais do que a escolha do linter. Se uma regra dispara em todo lugar e ninguém confia nela, a primeira resposta será `oxlint-disable`.
+
+## Meça o repositório primeiro
+
+Rodei cada regra candidata contra as duas aplicações antes de adicioná-la. Eu queria a contagem de ocorrências e alguns exemplos reais do repositório. O primeiro resultado foi bom: um grupo de regras tinha zero ocorrências nos dois apps. Elas podiam virar erros imediatamente. Não havia diff de migração; elas só barravam a primeira regressão.
+
+Os exemplos incluíam `oxc/no-accumulating-spread`, `oxc/only-used-in-recursion`, comparações de constantes, throws ausentes e várias regras de fluxo de controle inútil. `no-accumulating-spread` é uma regra particularmente boa para agentes. Ela pega o padrão tentador `{ ...accumulator, [key]: value }` dentro de um loop de reduce, que transforma silenciosamente trabalho linear em cópias repetidas.
+
+A sondagem encontrou cerca de 30 candidatos. Depois de conferir os nomes das regras e o comportamento dos plugins, 28 entraram como erros.
+
+Bom resultado, né? Ainda não. Esse resultado escondia uma falha importante. Dois nomes da minha primeira sondagem não existiam. O Oxlint devolvia um erro de configuração, enquanto meu script contava apenas linhas contendo `: error`. A contagem era `0`, o que parecia exatamente uma regra limpa. Confira o exit do processo antes de contar qualquer coisa. Mudei a sondagem para falhar primeiro e parsear as ocorrências só depois de o Oxlint aceitar o comando.
+
+```bash
+output_file="$(mktemp)"
+
+if ! npx oxlint -A all -W typescript/no-unnecessary-condition \
+  --type-aware src >"$output_file" 2>&1; then
+  sed -n '1,80p' "$output_file"
+  exit 1
+fi
+
+# Count or parse findings only after the command itself succeeds.
+```
+
+Também faço a sondagem com severidade de warning. Uma execução válida fica no código de saída zero, enquanto um nome de regra ou uma config inválida ainda falha. Por fim, rode `oxlint --print-config path/to/file.ts` em um arquivo real. Categorias de plugin e configs aninhadas podem habilitar mais do que a única regra que você acha que está testando.
+
+## Os três níveis
+
+Depois de medir as regras, eu as dividi em três grupos.
+
+### Nível 1: zero ocorrências viram erros
+
+Se uma regra não tem nenhum hit legítimo, eu a torno erro imediatamente. Essa é a parte barata. Não há baseline para manter e não há limpeza não relacionada para defender.
+
+Isso também dá feedback ao agente enquanto a função ainda está no contexto. O código é gerado, o Oxlint aponta o nó exato, e a próxima tentativa pode corrigir.
+
+### Nível 2: resolva o backlog pequeno, depois vire erro
+
+O grupo seguinte tinha cerca de 220 ocorrências. Tentei autofix em 152 delas. Isso removeu 77 ocorrências em 51 arquivos, cerca de 51%. Depois tentei `oxlint --fix .`. Má ideia. Mudou 248 arquivos porque regras do nível de warning também eram corrigíveis. A saída era válida, mas o diff era inútil para revisão, então joguei tudo fora.
+
+Gerei uma config temporária só com as regras que eu estava promovendo. Isso derrubou o diff de produção para 15 arquivos. Os casos restantes precisaram de correção manual. Desde então, mantenho descoberta de regras, autofix amplo e mudanças de severidade como etapas separadas.
+
+### Nível 3: os avisos medem o backlog
+
+O último grupo tinha bons sinais e uma grande bagunça já existente.
+
+<RankBars
+  bleed
+  mono
+  title="Ocorrências de cada regra no código existente"
+  rows={[
+    { label: "no-unnecessary-condition", value: 691, mark: "lilac", sub: "Ramificações que o sistema de tipos diz que não podem variar" },
+    { label: "no-unnecessary-type-assertion", value: 327, mark: "lilac", sub: "Asserções que não mudam o tipo" },
+    { label: "no-useless-undefined", value: 258, mark: "amber", sub: "Ruído de undefined explícito" },
+    { label: "prefer-nullish-coalescing", value: 219, mark: "lilac", sub: "|| onde 0 ou \"\" podem ser válidos" },
+    { label: "prefer-string-replace-all", value: 175, mark: "amber", sub: "Maquinário de regex para substituição global" },
+    { label: "catch-error-name", value: 165, mark: "amber", sub: "Nomes de binding de erro inconsistentes" },
+    { label: "no-negated-condition", value: 85, mark: "amber", sub: "Ramificações escritas ao contrário" },
+    { label: "consistent-function-scoping", value: 57, mark: "amber", sub: "Funções aninhadas sem dependência de closure" },
+  ]}
+  legend={[
+    { label: "regras typescript", mark: "lilac" },
+    { label: "regras unicorn", mark: "amber" },
+  ]}
+/>
+
+<NumberBand value="1,977" note="muitas para corrigir em um pull request">
+  Ocorrências de oito regras, antes de eu ligar uma delas.
+</NumberBand>
+
+O total foi de 1,977 ocorrências. Não existia pull request sensato em que tudo isso virasse erro de uma vez. Como erros, elas travariam quase toda mudança útil. Como avisos normais, virariam decoração de terminal. Mantive como avisos e adicionei mais tarde um gate de arquivos tocados.
+
+Só as duas primeiras regras acharam 1,018 lugares onde o código se defendia de estados já excluídos pelos tipos ou asseria um tipo que já tinha. Código gerado faz isso bastante. Uma verificação parece segura. Um cast parece preciso. As regras type-aware fazem uma pergunta melhor: alguma das duas acrescentou informação? Algumas correções tinham um caractere. Remover esse caractere tornou visível de novo o tipo que o programa já tinha provado.
+
+O Oxlint executa essas regras com o seu engine type-aware. Ele exige o pacote extra `oxlint-tsgolint` e TypeScript 7 ou mais novo.
+
+```bash
+npm add -D oxlint@latest oxlint-tsgolint@latest
+npx oxlint --type-aware
+```
+
+Então movi a mesma configuração para a config raiz:
+
+```ts
+import { defineConfig } from "oxlint";
+
+export default defineConfig({
+  plugins: ["oxc", "typescript", "unicorn"],
+  options: {
+    typeAware: true,
+    reportUnusedDisableDirectives: "error",
+  },
+  rules: {
+    "oxc/no-accumulating-spread": "error",
+    "oxc/only-used-in-recursion": "error",
+    "typescript/no-unnecessary-condition": "warn",
+    "typescript/no-unnecessary-type-assertion": "warn",
+    "typescript/prefer-nullish-coalescing": "warn",
+    "unicorn/no-useless-undefined": "warn",
+  },
+});
+```
+
+Lint type-aware é mais lento e exige um grafo de projeto TypeScript correto. Em um monorepo, declare as dependências de build primeiro e mantenha cada `tsconfig` bem escopado. Um `include: ["**/*"]` na raiz pode deixar isso dolorosamente lento.
+
+## Como era o código ruim
+
+Aqui estão oito ocorrências do branch. Encurtei alguns nomes, mas o padrão ruim, a correção, a regra e a severidade são as que de fato entraram.
+
+### 1. Copiar o acumulador a cada volta do loop
+
+Ruim:
+
+```ts
+const rowsById = rows.reduce<Record<string, Row>>(
+  (acc, row) => ({ ...acc, [row.id]: row }),
+  {},
+);
+```
+
+Corrigido:
+
+```ts
+const rowsById = Object.fromEntries(
+  rows.map((row) => [row.id, row]),
+);
+```
+
+Esse spread copia toda propriedade acumulada até então a cada volta do loop. O código parece linear e faz, silenciosamente, trabalho de alocação quadrático. `oxc/no-accumulating-spread` é um erro. Tínhamos zero ocorrências, então a primeira nova falha imediatamente.
+
+### 2. Apagar um tipo e depois asserir outro
+
+Ruim:
+
+```ts
+readableSteps:
+  params.readableSteps as unknown as Record<string, unknown>[],
+```
+
+Corrigido:
+
+```ts
+readableSteps: params.readableSteps.map(toSerializableStep),
+```
+
+`as unknown as` não converte nada e não valida nada. Um adapter tipado executa a mudança de forma em código que o compilador consegue verificar. `anti-slop/no-chained-type-assertions` é um warning. Toque nesse arquivo de produção e a checagem de arquivos staged o transforma em falha.
+
+### 3. Adicionar sintaxe de tipo que não prova nada
+
+Ruim:
+
+```ts
+const incoming = data[id]!;
+const typedItems = items as ItemInstance<TreeItemData>[];
+```
+
+Corrigido:
+
+```ts
+const incoming = data[id];
+const typedItems = items;
+```
+
+A pass type-aware já sabia que `data[id]` estava presente e que `items` tinha o tipo asserido. A pontuação extra era teatro de confiança. A pass type-aware reporta `typescript/no-unnecessary-type-assertion` como warning. Arquivos alterados precisam removê-la.
+
+### 4. Espelhar estado de mutation na mão
+
+Ruim:
+
+```tsx
+const mutation = useMutation({ mutationFn: save });
+const [isSubmitting, setIsSubmitting] = useState(false);
+
+async function onSave() {
+  setIsSubmitting(true);
+  try {
+    await mutation.mutateAsync();
+  } finally {
+    setIsSubmitting(false);
+  }
+}
+```
+
+Corrigido:
+
+```tsx
+const mutation = useMutation({ mutationFn: save });
+
+return (
+  <Button disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+    Save
+  </Button>
+);
+```
+
+Agora existem duas fontes para o mesmo ciclo de vida. Elas podem divergir durante retries, chamadas sobrepostas ou uma exceção entre as atualizações. `company/no-manual-pending-state` é um erro. Entrou com zero ocorrências e barra o estado duplicado antes da revisão.
+
+### 5. Sincronizar estado derivado por meio de um effect
+
+O formato usual é `a → effect → setB`. Um valor muda, o effect percebe depois do render, e aí uma segunda variável de estado se atualiza.
+
+Ruim:
+
+```tsx
+useEffect(() => {
+  setVisibleRows(filterRows(rows, query));
+}, [rows, query]);
+```
+
+Corrigido:
+
+```tsx
+const visibleRows = filterRows(rows, query);
+```
+
+Isso adiciona um render defasado, outra transição de estado e contabilidade de dependências para um valor que podemos calcular durante o render. Uma segunda forma guarda o mesmo fato duas vezes:
+
+```tsx
+const [status, setStatus] = useState<"idle" | "running">("idle");
+const [isRunning, setIsRunning] = useState(false);
+
+useEffect(() => {
+  setIsRunning(status === "running");
+}, [status]);
+```
+
+Mantenha um campo do modelo e derive a view dele:
+
+```tsx
+const [status, setStatus] = useState<"idle" | "running">("idle");
+const isRunning = status === "running";
+```
+
+Effects também aparecem como tratamento de evento adiado:
+
+```tsx
+const [country, setCountry] = useState("");
+const [city, setCity] = useState("");
+
+useEffect(() => {
+  setCity("");
+}, [country]);
+```
+
+Resete o valor acoplado no evento que muda a causa dele:
+
+```tsx
+const [address, setAddress] = useState({ country: "", city: "" });
+
+function selectCountry(country: string) {
+  setAddress({ country, city: "" });
+}
+```
+
+Arquivos limpos recebem `company/no-use-effect` como erro. Arquivos na allowlist precisam de uma justificativa `EFFECT:` e ainda têm de passar na checagem de arquivos tocados. A regra não entende o dataflow completo `a → effect → setB`. Ela rejeita a chamada do hook. Uma sincronização externa real precisa de uma entrada na allowlist e de um comentário `EFFECT:` nomeando o sistema.
+
+### 6. Esconder fluxo de controle dentro de object spreads
+
+Ruim:
+
+```ts
+const node = {
+  id,
+  ...(folderCount > 0 ? { folderCount } : {}),
+  ...(children.length > 0 ? { children } : {}),
+};
+```
+
+Corrigido:
+
+```ts
+const node: FolderNode = { id };
+
+if (folderCount > 0) node.folderCount = folderCount;
+if (children.length > 0) node.children = children;
+```
+
+A primeira versão cria objetos descartáveis e esconde dois branches dentro de pontuação. As atribuições deixam a regra de omissão óbvia quando você depura. `anti-slop/no-conditional-empty-object-spread` é um warning e vira bloqueante quando o arquivo é tocado.
+
+### 7. Contornar o client tipado com `fetch`
+
+Ruim:
+
+```ts
+const response = await fetch(
+  `/api/icons?slugs=${encodeURIComponent(slugs.join(","))}`,
+);
+const icons = await response.json();
+```
+
+Corrigido:
+
+```ts
+const icons = useQuery(
+  api.appIcons.queryOptions({ input: { slugs } }),
+);
+```
+
+A requisição crua reconstrói tratamento de URL, erros, tipagem de resposta e comportamento de cache que já pertencem ao oRPC e ao TanStack Query. `company/no-client-fetch` é um warning e a checagem de arquivos tocados o bloqueia. Código que faz o bootstrap do transport tipado pode manter uma supressão estreita.
+
+### 8. Alargar um parâmetro conhecido para `object`
+
+Ruim:
+
+```ts
+function mapDocument(raw: object) {
+  const document = raw as ProcessingDocument;
+  return normalize(document);
+}
+```
+
+Corrigido:
+
+```ts
+function mapDocument(document: ProcessingDocument) {
+  return normalize(document);
+}
+```
+
+O chamador já sabia o tipo. A primeira função joga essa informação fora e a reconstrói com uma asserção não verificada. `anti-slop/no-object-parameters` continuou como warning porque `object` ainda é o bound certo para código como detecção de ciclo com `WeakSet<object>`.
+
+## Regras de projeto que precisávamos
+
+Os plugins genéricos cobriram muito, mas alguns problemas só faziam sentido dentro deste repositório.
+
+### Tetos de complexidade
+
+Eu queria um limite de complexidade, mas definir um número único para um codebase antigo falharia de imediato e ensinaria todo mundo a ignorá-lo. Defini um limite razoável para os arquivos normais. Os arquivos legados conhecidos receberam tetos explícitos baseados na pior função atual deles.
+
+```ts
+export default defineConfig({
+  rules: {
+    complexity: ["error", 20],
+  },
+  overrides: [
+    {
+      files: ["src/features/legacy-runner.ts"],
+      rules: {
+        complexity: ["error", 34],
+      },
+    },
+  ],
+});
+```
+
+Uma função em 34 não pode virar 35. Funções novas nesse arquivo também ficam abaixo de 34. Quando a função antiga melhora, o override dela desce. Também testei `max-statements` e `max-params`. Produziram 995 e 136 ocorrências, em geral nos mesmos arquivos densos, com sinal pior. Mantive complexidade e descartei os outros dois.
+
+### Regras com nomes do projeto
+
+Depois vieram os padrões específicos o bastante para merecer nomes neste codebase. Mantive estes:
+
+- `no-manual-pending-state`: erro com zero ocorrências.
+- `no-memo-under-react-compiler`: warning com 315 ocorrências.
+- `no-tiny-module`: warning com 8 ocorrências, cuidadosamente filtradas.
+- `no-boolean-prop-explosion`: warning com 4 ocorrências.
+- `react/forbid-elements`: warning com 91 elementos de UI crus fora das camadas de primitivas.
+
+O exemplo de `no-manual-pending-state` acima é um deles. O estado da mutation segue sendo a única fonte para esse ciclo de vida. Escrever o visitor foi fácil. Filtrar os falsos positivos tomou a maior parte do tempo.
+
+A regra de tiny-module excluiu testes, arquivos só de tipos e entrypoints de framework. A regra de boolean-prop contou booleanos opcionais apenas em tipos `*Props`, não em DTOs ou option bags. Elementos crus eram permitidos em `src/components/ui` e no design system porque esses módulos existem para embrulhá-los.
+
+Minhas primeiras estimativas com grep às vezes erravam por 10x. Quando a regra passou a ter contexto de AST, a maioria desses matches sumiu. Não mantive uma regra customizada antes que ela tivesse testes positivos, testes negativos e uma contagem vinda do repositório. Caso contrário, era só a minha opinião escondida num visitor.
+
+## Vendoring do `anti-slop`
+
+Depois que as regras locais estavam funcionando, copiei as 15 regras de [`dmmulroy/anti-slop`](https://github.com/dmmulroy/anti-slop/commit/6d53855) para `tools/oxlint/anti-slop/`. Fixei o commit `6d53855` e incluí a licença MIT. Nossa mudança no repositório entrou em `05c03371`, então a fonte exata fica fácil de revisar depois.
+
+O README recomenda fazer vendoring do plugin e adaptá-lo ao repositório. Era exatamente o que eu queria. Mas eu discordei da maioria das severidades de exemplo:
+
+<DecisionList
+  rows={[
+    { need: "Regras genéricas", pick: "3 `error`, 10 `warn`, 2 `off`", why: "Exemplo do upstream: todas as 15 em `error`." },
+    { need: "Arquivos de teste", pick: "Nível de evidência de tipos isento", why: "Exemplo do upstream: nenhum nível separado." },
+    { need: "`no-module-mocking`", pick: "`warn` em `tests/integration`", why: "Exemplo do upstream: `error`." },
+    { need: "`no-runtime-typeof`", pick: "`off`", why: "Exemplo do upstream: `error`." },
+    { need: "Regras de Effect", pick: "Puladas", why: "Upstream: um plugin opt-in. O projeto não usa Effect." },
+  ]}
+/>
+
+Habilitar as 15 como erros produziu cerca de 2,400 falhas aqui. `require-safety-comment-for-type-assertion` eram 713 delas. Nesse ponto você não tem um gate. Tem um relatório de migração gigante que bloqueia todo o trabalho.
+
+As contagens escolheram a severidade inicial. Então eu li os matches. Um hit de `no-object-parameters` era real. Ele alargava um valor conhecido para `object` e imediatamente fazia o cast de volta. A versão corrigida está nos exemplos acima. Todo hit de `no-reflect-get` era `Reflect.get` dentro de uma trap de `Proxy`. A maioria dos hits de `no-object-parameters` eram detectores de ciclo com `WeakSet<object>`, em que `object` era o bound correto. Então essas regras ficaram em warning. O match de AST era real, mas um erro rejeitaria código correto neste repositório.
+
+O rollout revelou também um problema mais constrangedor: `tools/oxlint` não tinha script de lint. Os plugins que impunham nossas regras eram o único código que as ignorava. Depois de corrigir, o `turbo lint` passou a cobrir oito pacotes em vez de sete. O pacote de tooling passou em todas as 259 regras ativas.
+
+Deixei duas isenções de propósito. O diretório vendado `anti-slop/**` continua ignorado. Quero revisar diffs do upstream sem o nosso formatter reescrevendo o fonte copiado. As regras de evidência de tipos também ficam desligadas dentro de `company/**`. Plugins JavaScript do Oxlint recebem nós de AST sem informação de tipos do TypeScript, então o código das regras precisa estreitar à mão formatos frouxos de nós. Forçar as regras ali significaria recriar os tipos do ESTree localmente. Isso adicionaria ruído sem adicionar evidência.
+
+O pacote de tooling ainda precisava das próprias entradas de `jsPlugins`. A config base referencia esses plugins, e o Oxlint trata nome de plugin desconhecido como erro de config, mesmo dentro do pacote que o define. Pulei os ignores de `.claude/**` e `.cursor/**` do README. Aqui o lint roda dentro dos diretórios dos pacotes, então essas pastas já estavam fora do escopo.
+
+O vendoring deixou as regras inspecionáveis. Ler os matches as tornou utilizáveis neste repositório.
+
+## Fazendo o backlog andar
+
+### Uma allowlist só protege os arquivos limpos
+
+Queríamos banir novas chamadas de `useEffect`. Já havia 82 arquivos usando, então coloquei esses arquivos na allowlist e tornei `no-use-effect` um erro em todo o resto. Isso impediu que um arquivo limpo ganhasse o primeiro effect. Mas ainda permitia que um arquivo com 21 effects adicionasse o número 22.
+
+Esse é o problema das isenções por arquivo. Elas congelam a lista de arquivos, enquanto as violações dentro de um arquivo isento podem continuar crescendo. Um ratchet de verdade guarda a contagem atual e rejeita aumento. Quando a contagem cai, a baseline desce junto. A allowlist de arquivos não conseguia fazer isso sozinha.
+
+Dentro dos arquivos na allowlist, uma segunda regra exigia que todo effect carregasse um comentário `EFFECT:` nomeando o sistema externo e o comportamento de cleanup. O exemplo de estado derivado acima não consegue nomear um sistema externo com honestidade. Ele não deveria ser um effect. Uma sincronização externa real conseguiria se explicar:
+
+```tsx
+// EFFECT: subscribes to the run SSE stream; cleanup closes the connection.
+useEffect(() => {
+  const stream = connectToRun(runId);
+  return () => stream.close();
+}, [runId]);
+```
+
+A regra rejeita comentários com menos de 15 caracteres e preenchedores começando com `needed`, `required` ou `todo`. Claro que alguém ainda pode escrever um comentário sem sentido maior. A regra só torna a decisão visível o bastante para a revisão.
+
+### Arquivos tocados pagam os próprios avisos
+
+Uma contagem de avisos só diminui se o aviso, em algum momento, bloquear alguém. O repositório mantinha seu backlog de 1,977 avisos. Todo arquivo staged precisava estar limpo. O `lint-staged` tornou isso automático:
+
+```json
+{
+  "lint-staged": {
+    "*.{js,jsx,ts,tsx,mjs,cjs}": "oxlint --deny-warnings --no-ignore"
+  }
+}
+```
+
+Erros sempre bloqueiam. Avisos viram erros só para os arquivos staged. Isso nos confundiu no começo. Um `oxlint .` normal sai com sucesso mesmo com avisos. O comando de pre-commit precisa de `--deny-warnings`, senão nada está sendo imposto.
+
+Medi o custo da limpeza antes de habilitar o hook:
+
+<ShareGrid
+  title="Arquivos que têm um aviso"
+  part={605}
+  total={1192}
+  label="arquivos com pelo menos um aviso"
+  stats={[
+    { value: "3", label: "mediana de avisos em um arquivo afetado" },
+    { value: "13", label: "percentil 90" },
+    { value: "130", label: "pior arquivo" },
+  ]}
+/>
+
+Três avisos no arquivo mediano estava de bom tamanho. Um arquivo com 130 precisava de uma válvula de escape e de uma nota explícita no pull request.
+
+O novo hook bloqueou o próprio commit que o adicionou. Eu tinha em stage um hook de WebSocket com nove avisos preexistentes, então precisei corrigi-los ou justificá-los antes de conseguir commitar. Ele também achou dois avisos dentro do pacote de regras customizadas. Um autofix anterior tinha rodado do diretório errado e silenciosamente perdido os dois.
+
+## Onde o lint para
+
+### Mantenha as supressões honestas
+
+Algumas ocorrências eram código correto. Um `useCallback` controlava a identidade usada por dois effects. Removê-lo seguindo a orientação do React Compiler recriaria um WebSocket a cada render. Um `fetch` cru emitia o token exigido pelo transport tipado do projeto. Roteá-lo por esse transport criaria um ciclo de dependências. Um object spread contornava de propósito tipos desatualizados de terceiros para um campo de API exigido em runtime. Removê-lo satisfazia o lint e causava o erro TypeScript `TS2353`, além de arriscar quebrar a idempotência.
+
+Mantive supressões estreitas nesses pontos e anotei o motivo.
+
+```ts
+// oxlint-disable-next-line project/no-client-fetch -- This request mints the
+// token required to construct the typed transport; using it here is cyclic.
+const token = await fetchToken();
+```
+
+Eu aceito comentários de supressão quando o comentário carrega mais evidência do que o padrão de código que ele permite. Supressões não usadas são erros. Quando o código muda, a velha válvula de escape também tem de desaparecer.
+
+### Deixe decisões de produto para a revisão
+
+Três itens da minha lista original de más práticas ficaram só na revisão. O linter não conseguia decidir se um reset sincronizado por prop deveria virar `key={id}`. Não conseguia saber se uma Query key imediata representava busca ao vivo intencional. E também não conseguia dizer se estado React extra representava um cache, um rascunho, um overlay otimista ou uma máquina de estados de UI de verdade. Você pode escrever heurísticas para os três, mas elas serão ruidosas, porque a entrada que falta é a intenção de produto.
+
+Deixei esses para revisão focada, testes de arquitetura em torno das fronteiras de import e pequenos testes de runtime. Uma regra de AST não deveria fazer cosplay de especificação de produto.
+
+## O setup com que terminei
+
+Depois de tudo isso, o setup final ficou bastante banal:
+
+1. Regras rápidas de sintaxe rodam no editor e em cada arquivo staged.
+2. Regras sem ocorrências são erros e rejeitam regressões imediatamente.
+3. Smells type-aware continuam visíveis como avisos medidos.
+4. Arquivos staged rodam com avisos negados, queimando o backlog localmente.
+5. Typecheck, testes e build de produção seguem sendo gates separados.
+6. A revisão cuida de intenção, posse e arquitetura.
+
+O agente recebe primeiro o erro barato, enquanto o código ainda está no contexto. O CI roda as checagens mais lentas. A revisão pode gastar tempo com design em vez de achar o 300º cast redundante.
+
+Referências úteis são a [referência de config do Oxlint](https://oxc.rs/docs/guide/usage/linter/config-file-reference) e o [guia de lint type-aware](https://oxc.rs/docs/guide/usage/linter/type-aware.html). A [referência da CLI](https://oxc.rs/docs/guide/usage/linter/cli) cobre limiares de aviso, `--deny-warnings`, formatos e descoberta de config.
+
+E é isso. O lint não consegue manter um codebase limpo sozinho. Ele pode impedir que o mesmo erro mecânico chegue à revisão para sempre. A parte que funcionou foi medir primeiro. Regras limpas viraram erros, backlogs grandes continuaram visíveis e arquivos tocados tiveram de pagar os próprios avisos. Agora a contagem de avisos desce, em vez de ficar parada numa saída de terminal que todo mundo ignora.
+
+IA deixa o código barato de produzir. Isso torna o gosto executável mais útil. Se você tentar isso no seu próprio repositório, meça as regras primeiro. Aprendi isso depois de um zero falso e de um autofix que tocou 248 arquivos.

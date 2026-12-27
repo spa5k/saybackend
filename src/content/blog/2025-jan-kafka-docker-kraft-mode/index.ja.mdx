@@ -1,0 +1,265 @@
+---
+title: "Docker Compose と KRaft モードでローカル Kafka を動かす"
+description: "Docker Compose と KRaft モードで Apache Kafka をローカルで起動し、ZooKeeper を避け、advertised listeners を設定し、Kafka UI でブローカーを検証する方法。"
+date: "2025-01-28"
+oldPath: "05-kafka-in-docker-kraft"
+tags:
+  - "kafka"
+  - "docker"
+  - "kraft"
+  - "streaming"
+  - "apache-kafka"
+faqs:
+  - question: "Kafka における KRaft モードとは何ですか？"
+    answer: "KRaft（Kafka Raft）は、ZooKeeper を Kafka 組み込みのメタデータクォーラムに置き換えます。ローカル環境のセットアップを簡素化し、Kafka の新しいアーキテクチャと整合します。"
+  - question: "ローカル開発でも ZooKeeper は必要ですか？"
+    answer: "KRaft モードを使うなら不要です。このガイドでは、ZooKeeper なしで Kafka を動かす Docker のセットアップを紹介します。"
+  - question: "ローカルの Kafka Docker 環境でトピックを作成するには？"
+    answer: "コンテナ内の Kafka CLI から、またはブローカーに接続した UI ツールからトピックを作成できます。どちらの場合も、ブローカーにはホスト/ネットワークから到達できる必要があります。"
+  - question: "Kafka で最もよくある Docker ネットワーキングの問題は何ですか？"
+    answer: "advertised listeners です。ブローカーが誤ったホスト/ポートをアドバタイズすると、クライアントは最初は接続できても、ブローカーのアドバタイズされたアドレスを受け取った時点で失敗します。"
+  - question: "KRaft は本番環境で使えますか？"
+    answer: "Kafka のバージョンと運用要件によります。ローカル開発には優れたデフォルトです。本番環境では、対象バージョンについて Kafka の公式ガイダンスに従ってください。"
+ogImage: "/images/5-kafka-docker/kafka_docker_kraft_og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+import TopicCreation from "./1_kafka_ui_topic_creation.png";
+import BasicTxt from "./2_basic_text_messages.png";
+import StructuredJson from "./3_json_message.png";
+import MessagesOnUI from "./4_messages_on_ui.png";
+import { KraftCompare } from "@/components/react/blog/kafka/KraftCompare";
+
+## KRaft モードが重要な理由
+
+<Callout type="info">
+  **結論から：** 2026 年時点のローカル Kafka 開発では、KRaft モードの単一
+  Kafka ブローカーに Kafka UI を組み合わせて使いましょう。重要な設定は
+  `KAFKA_ADVERTISED_LISTENERS` です。誤ったホストやポートを指していると、
+  クライアントは一度接続できても、その後ブローカーのメタデータで失敗します。
+</Callout>
+
+Kafka Raft Metadata（KRaft）は、Apache Kafka から ZooKeeper の必要性を取り除く新しいモードです。Kafka の ZooKeeper への依存をなくすために KIP-500 で導入されました。
+Apache Kafka は従来、クラスタ調整のために ZooKeeper を必要としていました。KRaft（Kafka Raft Metadata）モードが登場するまでの話です。このアップデートは ZooKeeper への依存をなくすと同時に、次の点を改善します：
+
+<KraftCompare />
+
+> 比較の出典：[Kafka Raft Metadata（KRaft）モード](https://developer.confluent.io/learn/kraft/)
+
+- **シンプルなアーキテクチャ**：可動部品が減る
+- **高速なリカバリ**：メタデータの変更がミリ秒単位で完了する
+- **容易なスケーリング**：クラスタの挙動がより予測しやすくなる
+
+最近、ローカル開発用に Kafka をセットアップしたくなりました。正直なところ、かなりの試行錯誤の末、ついにやり遂げました。その過程を紹介します。
+
+このガイドは、ローカルのブローカー構築に焦点を当てています。デプロイの基礎も固めたいなら、同じコンテナファーストの本番マインドセットについて、[Next.js セルフホスティングガイド](/blog/2024-sep-nextjs-deploy-any-server/)と [Go Docker イメージ最適化ガイド](/blog/2024-jun-golang-dockerfile-optimized/)を参照してください。
+
+## 前提条件
+
+- Docker（最新バージョン？）
+- 空きメモリ 4GB 以上（Kafka コンテナはメモリを食います）
+
+## Docker Compose の完全なセットアップ
+
+```yaml
+services:
+  kafka:
+    image: apache/kafka:latest
+    container_name: broker
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://broker:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@broker:9093
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+    ports:
+      - "9094:9094"
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "./opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1",
+        ]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+
+  kafka-ui:
+    image: provectuslabs/kafka-ui:latest
+    container_name: kafka-ui
+    ports:
+      - "8088:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: broker:9092
+      KAFKA_CLUSTERS_0_READONLY: "false"
+    depends_on:
+      kafka:
+        condition: service_healthy
+```
+
+**Kafka の設定：**
+
+- `KAFKA_NODE_ID`：ブローカーの一意な識別子
+- `KAFKA_PROCESS_ROLES`：ブローカーとコントローラーのロール
+- `KAFKA_LISTENERS`：各プロトコル用のリスナー
+- `KAFKA_ADVERTISED_LISTENERS`：クライアントにアドバタイズされるアドレス
+- `KAFKA_LISTENER_SECURITY_PROTOCOL_MAP`：セキュリティプロトコルのマップ
+- `KAFKA_INTER_BROKER_LISTENER_NAME`：ブローカー間通信用リスナーの名前
+- `KAFKA_CONTROLLER_QUORUM_VOTERS`：コントローラークォーラムの投票メンバー
+- `KAFKA_CONTROLLER_LISTENER_NAMES`：コントローラーリスナーの名前
+- `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR`：オフセットトピックのレプリケーション係数
+- `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR`：トランザクションステートログのレプリケーション係数
+- `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR`：トランザクションステートログの最小 ISR
+
+## クラスタ管理コマンド
+
+**すべてのサービスを起動：**
+
+```bash
+docker-compose up -d
+```
+
+**実行中のコンテナを確認：**
+
+```bash
+docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+```
+
+**期待される出力：**
+
+```
+NAMES     STATUS              PORTS
+broker            Up 4 minutes (healthy)    9092/tcp, 0.0.0.0:9094->9094/tcp
+kafka-ui          Up 4 minutes              0.0.0.0:8088->8080/tcp
+```
+
+## Kafka UI での監視
+
+コンテナを起動したら、http://localhost:8088 にアクセスして次のことができます：
+
+- ブローカーのステータスをリアルタイムで確認
+- トピックの設定を調査
+- コンシューマーラグを監視
+- メッセージのペイロードを確認
+- ACL（アクセス制御リスト）を管理
+
+## アプリケーションで使う接続 URL
+
+ブローカーへの接続には、次の URL を使います：
+
+- Docker の外から実行する場合：
+
+```
+localhost:9094
+```
+
+- Docker の中から実行する場合：
+
+```
+broker:9092
+```
+
+## トピック管理：CLI vs UI
+
+**コマンドラインでの作成：**
+
+```bash
+docker exec broker /opt/kafka/bin/kafka-topics.sh \
+  --topic orders \
+  --create \
+  --bootstrap-server localhost:9092 \
+  --partitions 3 \
+  --replication-factor 1
+```
+
+**UI での代わりの方法：**
+
+1. Topics → Create Topic へ移動
+2. パーティション/レプリケーションを設定
+3. 「Submit」をクリック
+
+<Picture
+  src={TopicCreation}
+  alt="Kafka UI でのトピック作成"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## メッセージ送信のパターン
+
+**基本的なテキストメッセージ：**
+
+```bash
+docker exec -it broker /opt/kafka/bin/kafka-console-producer.sh \
+  --topic orders \
+  --bootstrap-server localhost:9092
+```
+
+<Picture
+  src={BasicTxt}
+  alt="Kafka コンソールプロデューサー"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+**構造化された JSON：**
+
+```bash
+# Using jq for JSON formatting
+echo '{"id":1001, "amount":49.99}' | jq -c | docker exec -i broker /opt/kafka/bin/kafka-console-producer.sh \
+  --topic orders \
+  --bootstrap-server localhost:9092
+```
+
+<Picture
+  src={StructuredJson}
+  alt="Kafka コンソールプロデューサー"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+UI の方でもメッセージを確認できます：
+
+<Picture
+  src={MessagesOnUI}
+  alt="UI 上の Kafka メッセージ"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## トラブルシューティングチェックリスト
+
+**ブローカーに接続できない？**
+
+- `netstat -tuln | grep 9092` でポートの競合を確認
+
+**UI にトピックが表示されない？**
+
+- UI 設定の bootstrap servers が一致しているか確認
+- コンテナのログを確認：`docker logs kafka-ui`
+
+## このセットアップが向いている場面
+
+**向いている場面：**
+
+- ローカル開発
+- CI/CD パイプライン
+- 新機能のプロトタイピング
+
+**向いていない場面：**
+
+- 本番環境へのデプロイ
+- 高可用性の要件
+- 機密データの取り扱い
+
+## さらに学ぶ
+
+- [Kafka Raft Metadata（KRaft）モード](https://developer.confluent.io/learn/kraft/)
+- [KRaft の詳細](https://docs.confluent.io/platform/current/kafka-metadata/kraft.html#kraft-overview)
