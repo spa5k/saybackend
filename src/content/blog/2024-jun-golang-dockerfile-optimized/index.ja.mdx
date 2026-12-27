@@ -1,0 +1,385 @@
+---
+title: "Golangに最適なDockerfile、Dockerfileを最適化する"
+seoTitle: "Golang Dockerfile：小さく速いGoイメージをビルドする"
+description: "Golangに最適なDockerfileを構築する方法。マルチステージビルド、依存関係のキャッシュ、scratchベースイメージ、.dockerignoreのヒントで、小さく速いGoコンテナを実現します。"
+date: "2024-06-06"
+updated: "2025-03-25"
+oldPath: "02-golang-dockerfile"
+tags:
+  - "docker"
+  - "golang"
+  - "dockerfile"
+  - "optimization"
+  - "best-practices"
+  - "performance"
+  - Optimized Dockerfile for Golang
+  - Best Dockerfile practices for Golang
+  - Golang Dockerfile optimization techniques
+  - Multi-stage Dockerfile build Golang
+  - Reduce Docker image size Golang
+  - Dockerfile performance tips Golang
+  - Golang containerization best practices
+  - Lightweight Docker image for Golang
+  - Golang Dockerfile build process
+  - Efficient Dockerfile for Go applications
+  - Speed up Golang Docker builds
+  - Dockerfile improvements for Go
+  - Minimal Docker image for Golang
+  - Golang Docker multi-stage builds
+  - Best Golang Dockerfile examples
+  - Optimize Go app Docker build
+  - Creating efficient Docker images for Golang
+  - Golang Docker build optimization tips
+  - Advanced Dockerfile for Golang
+  - Reducing Docker build time for Go applications
+faqs:
+  - question: "GoでマルチステージのDockerfileを使う理由は？"
+    answer: "最終イメージを小さく安全に保てるからです。ビルダーステージでコンパイルし、結果のバイナリ（と必要なファイル）だけを最小限のランタイムステージにコピーします。"
+  - question: "GoのDockerビルドを高速化するには？"
+    answer: "依存関係をキャッシュします。まず `go.mod`/`go.sum` をコピーしてモジュールをダウンロードし、その後でソースの残りをコピーします。こうすると、コードが変わっても依存関係が変わらない場合にレイヤーキャッシュが保たれます。"
+  - question: "ランタイムイメージには `scratch` と `distroless` のどちらを使うべきですか？"
+    answer: "`scratch` が最小ですが、証明書やデバッグの面で不便なことがあります。多くの本番サービスには、Distroless（またはslimベース）がよいバランスです。"
+  - question: "最小限のイメージでCA証明書はどう扱えばよいですか？"
+    answer: "アプリがHTTPSリクエストを行うなら、ランタイムステージでCA証明書が利用可能であることを確認してください（コピーするか、証明書を含むベースイメージを使います）。"
+  - question: "イメージを再現可能に保つ最も簡単な方法は？"
+    answer: "ベースイメージのバージョンを固定し、ビルドフラグを一貫させ、決定論的なビルド（同じ入力 → 同じ成果物）を心がけてください。"
+ogImage: "/images/dockerfile-golang-og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+import FirstBuild from "./1_first_build.png";
+import FirstRun from "./2_first_run.png";
+import OptimizedBuild from "./3_optimized_build.png";
+import DebianBuild from "./4_debian_build.png";
+
+## はじめに
+
+よくあるGoのDockerfileは動きますが、コンパイラ、ビルドキャッシュ、デバッグシンボルまでアプリケーションと一緒に出荷してしまいがちです。マルチステージビルド、依存関係のキャッシュ、ストリップ済みバイナリで、その大部分を取り除けます。
+
+## 一般的なDockerfile
+
+Golangでは、一般的に次のようなDockerfileを見かけます:
+
+> 常にGolangの最新バージョンを使うことをお勧めします（ただしlatestタグは使わず、バージョンはハードコードしておいてください）
+
+```dockerfile
+FROM golang:1.24-alpine
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+COPY . .
+
+RUN go build -o main .
+
+CMD ["./main"]
+```
+
+### Dockerfileをビルドする
+
+```bash
+docker build -t golang-app .
+```
+
+<Picture
+  src={FirstBuild}
+  alt="Docker ビルド"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+490MBという、alpineを使ってさえ絶望的に大きいイメージです。段階的に最適化していきます。
+
+### Dockerfileを実行する
+
+```bash
+docker run -d -p 8080:8080 golang-app
+```
+
+<Picture src={FirstRun} alt="Docker 実行" inferSize formats={["avif", "webp"]} />
+
+ポート8080で、問題なく動作しています。
+
+ヘルスチェックのエンドポイントを叩いてみます:
+
+```bash
+curl http://localhost:8080/health
+```
+
+成功レスポンスが返ってくるので、動作しています。
+
+```json
+{ "status": "healthy" }
+```
+
+## Dockerfileの最適化
+
+Dockerfileを最適化するには、マルチステージビルドを使うとよいでしょう。最終イメージのサイズ削減とビルド時間の短縮に役立ちます。最適化したバージョンがこちらです:
+
+```dockerfile
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o main .
+
+# Final stage
+FROM alpine:latest
+
+WORKDIR /root/
+
+COPY --from=builder /app/main .
+
+CMD ["./main"]
+```
+
+- Dockerfileをビルドする
+
+```bash
+docker build -t golang-app .
+```
+
+<Picture
+  src={OptimizedBuild}
+  alt="最適化後のビルド"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+わずか20.39 MBです。これ以上何を望みますか？490MBから20.39MBへ、95%のサイズ削減です。それだけでなく、依存関係もキャッシュされるため、以降のビルドは速くなります。
+
+### Dockerfileの解説
+
+- **マルチステージビルド**：ビルド環境がランタイムイメージから分離されたままになるため、最終イメージに必要なのはコンパイル済みバイナリだけです。
+- **Alpineベースイメージ**：最終ステージのベースイメージに `alpine:latest` を使うことで、最小限のフットプリントを確保します。
+- **環境変数**：`CGO_ENABLED=0` と `GOOS=linux` の設定により、バイナリが静的リンクされ、Linuxと互換性を持つことが保証されます。
+- **キャッシュ**：マルチステージビルドを使うことで、Dockerのマルチステージビルドキャッシュで依存関係と中間レイヤーをキャッシュでき、ビルドプロセスが高速化します。
+- **LDフラグ**：`-ldflags="-w -s"` を使ってバイナリからデバッグ情報とシンボルを取り除き、バイナリサイズの削減に役立てます。
+
+## その他の最適化のヒント
+
+### .dockerignoreを使う
+
+`.dockerignore` ファイルを作成して、ビルドコンテキストから不要なファイルを除外しましょう。ビルドプロセスの高速化とイメージサイズの削減につながります。
+
+```plaintext
+# .dockerignore
+.git
+build
+random_stuff
+bin
+dist
+```
+
+> ビルドに必要なファイルと必要なアセットだけが、ビルドコンテキストに含まれるようにしてください。
+
+### 依存関係をキャッシュする
+
+`go.mod` と `go.sum` を先にコピーして `go mod download` を実行してから、アプリケーションファイルの残りをコピーすることで、Dockerのレイヤーキャッシュを活かします。こうすれば、依存関係は変更があったときだけダウンロードされます。
+
+### レイヤーを最小化する
+
+複数の `RUN` コマンドを1つのレイヤーにまとめ、最終イメージのレイヤー数を減らします。
+
+```dockerfile
+RUN apk add --no-cache git && \
+    go mod download && \
+    go build -o main .
+```
+
+<Callout type="info">
+  この記事のケースでは、RUNコマンドをまとめるかどうかはあまり影響しません。
+  あくまで例として示しています。
+</Callout>
+
+### scratchベースイメージを使う
+
+可能な限り最小のイメージには、`scratch` ベースイメージを使えます。追加のライブラリを必要としないシンプルなアプリケーションに有用です。
+
+```dockerfile
+# syntax=docker/dockerfile:1
+# Build stage
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s" -o main .
+
+# Final stage
+FROM scratch
+
+COPY --from=builder /app/main .
+
+CMD ["./main"]
+```
+
+<Callout type="info">
+  最小が常に最良とは限りません。トレードオフを考慮し、アプリケーションに最
+  適なベースイメージを選ぶことが重要です。
+</Callout>
+
+## 本番環境のための最適な構成
+
+Alpineイメージはなかなか良いもので、問題なく動きますが、DNSの設定方法が原因で問題が起き始めることがあります。詳しくはMartin Heinzによる次のブログ投稿を読んでください：[Alpine Linux DNS Issues](https://martinheinz.dev/blog/92)。
+
+望ましいのはdebian-slimイメージを使うことです。Debianの最小構成版で、こうした問題はなく、そのうえDebianの極めて堅牢な土台があります。
+
+```dockerfile
+# Stage 1: Install dependencies
+FROM golang:1.24-bookworm AS deps
+
+WORKDIR /app
+
+COPY go.mod go.sum ./
+
+RUN go mod download
+
+# Stage 2: Build the application
+FROM golang:1.24-bookworm AS builder
+
+WORKDIR /app
+
+COPY --from=deps /go/pkg /go/pkg
+COPY . .
+
+# Enable them if you need them
+# ENV CGO_ENABLED=0
+# ENV GOOS=linux
+
+RUN go build -ldflags="-w -s" -o main .
+
+# Final stage: Run the application
+FROM debian:bookworm-slim
+
+WORKDIR /app
+
+# Create a non-root user and group
+RUN groupadd -r appuser && useradd -r -g appuser appuser
+
+# Copy the built application
+COPY --from=builder /app/main .
+
+# Change ownership of the application binary
+RUN chown appuser:appuser /app/main
+
+# Switch to the non-root user
+USER appuser
+
+CMD ["./main"]
+```
+
+<Picture
+  src={DebianBuild}
+  alt="Debian ビルド"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+debian-slimイメージを使うと、131 MBのイメージになります。大きすぎるわけではなく、非常に安定しています。常に最小サイズよりも安定性を優先しましょう。
+
+### それでもAlpineを使いたい場合
+
+それでもAlpineを使いたい場合は、Dockerfileの最終ステージを次のように更新します。
+
+```dockerfile
+# Final stage: Run the application
+FROM alpine:latest
+
+WORKDIR /app
+
+# Create a non-root user and group
+RUN addgroup -S appuser && adduser -S appuser -G appuser
+
+# Copy the built application
+COPY --from=builder /app/main .
+
+# Change ownership of the application binary
+RUN chown appuser:appuser /app/main
+
+# Switch to the non-root user
+USER appuser
+
+CMD ["./main"]
+```
+
+### GitHub Actionsを使っている場合？
+
+GitHub Actionsを使っているなら、そこでバイナリをビルドしましょう。setup-goアクションによる既存のキャッシュを活かせます。
+
+```yaml
+name: Run CICD
+
+on:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build
+        run: go build -ldflags="-w -s" -o main
+      - name: Build Docker Image
+        run: |
+          docker build -t golang-app .
+```
+
+そしてDockerfileは最終ステージだけにします。ビルダーステージからバイナリをコピーする代わりに、GitHub Actionsのキャッシュからビルド済みバイナリをコピーします。
+
+```dockerfile
+# Final stage: Run the application
+FROM debian:bookworm-slim
+
+WORKDIR /app
+
+# Create a non-root user and group
+RUN groupadd -r appuser && useradd -r -g appuser appuser
+
+# Copy the built application
+COPY ./main /app/main
+
+# Change ownership of the application binary
+RUN chown appuser:appuser /app/main
+
+# Switch to the non-root user
+USER appuser
+CMD ["/main"]
+```
+
+## まとめ
+
+最終イメージは小さくなり、pullが速くなり、Goツールチェーンを同梱しなくなりました。ベースイメージのバージョンを固定し、依存関係のレイヤーをキャッシュ可能に保ち、バイナリは非rootユーザーで実行しましょう。
+
+<Callout type="info">
+  Goのバージョン、ベースイメージ、デプロイ先が変わるたびに、イメージを再確
+  認してください。サービスが必要とする証明書、タイムゾーンデータ、デバッグ支
+  援が失われるなら、最小のイメージが自動的に最良であるとは言えません。
+</Callout>
+
+<Callout type="warning">
+  **_シークレットや機密情報をDockerfileに直接書き込んではいけません。機密情
+  報には環境変数かDocker secretsを使ってください。_**
+</Callout>

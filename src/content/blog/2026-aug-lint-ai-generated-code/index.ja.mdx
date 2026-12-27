@@ -1,0 +1,558 @@
+---
+title: "AI スロップの時代の静的解析"
+description: "繰り返される AI コーディングのミスを Oxlint ルールに変え、既存の問題の規模を測定し、触ったファイル自身に警告を片付けさせた方法。"
+date: "2026-08-29"
+slug: "lint-ai-generated-code"
+ogImage: "/images/lint-ai-generated-code-og.png"
+draft: false
+tags:
+  - "ai-coding"
+  - "linting"
+  - "oxlint"
+  - "typescript"
+  - "code-quality"
+  - "developer-tools"
+faqs:
+  - question: "lint で AI 生成コードのスロップを止められますか？"
+    answer: "機械的に認識できるリグレッションを止め、既知のスメルを測定することはできます。プロダクトの意図、状態の所有権、アーキテクチャを単独で判断することはできません。"
+  - question: "新しい lint ルールはすべてエラーにすべきですか？"
+    answer: "いいえ。検出ゼロのルールはエラーの良い候補です。既存の大量の検出は、警告から始めるかベースラインを使うと、ルールへの信頼が保てます。"
+  - question: "AI 生成コードになぜ型認識 lint を使うのですか？"
+    answer: "型認識ルールは、防御的に見えても型システムがすでに証明済みの事実と矛盾する、冗長なチェックやアサーションを検出します。"
+  - question: "大量の警告バックログを減らすには？"
+    answer: "ステージされたファイルは、警告を拒否した状態で通るようにします。触ったファイルの警告はその作者が引き受け、無関係なレガシーファイルは変更の対象外に残ります。"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { DecisionList } from "@/components/paper/Lists";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { PatchGate } from "@/components/react/blog/lint/PatchGate";
+import { RankBars } from "@/components/paper/RankBars";
+import { ShareGrid } from "@/components/paper/ShareGrid";
+
+## はじめに
+
+私はコーディングエージェントをかなり使っています。最近、大きな TypeScript のワークフロービルダーに取り組んでいたとき、同じような悪いコードを何度もレビューしていることに気づきました。コードはコンパイルされ、テストも通ります。それでも、誰にも読まれていないように見えたのです。
+
+ありえない状態を守るためのガード、TypeScript がすでに知っている型へのキャスト、そして 2 つの値を同期させる必要があるたびに新しく生まれる `useEffect`。加えて、小さすぎるファイル、ミューテーションの横に手書きされたローディング状態、大量の boolean props で制御されるコンポーネントも届き続けました。どの判断も、周囲の 5 行だけ読めばもっともに見えます。これが厄介な種類のスロップです。アプリは動き、プルリクエストは忙しそうに見え、代価を払うのは 3 か月後になります。
+
+最初の対策は、指示を増やすことでした。しばらくは効きました。しかしある長めのタスクが古いファイルを開いて同じパターンをコピーし、元の木阿弥です。そこで、機械的に判定できる部分を Oxlint に移しました。この記事では、うまくいったこと、うまくいかなかったこと、そして実際のリポジトリにルールを走らせた末に残したものを紹介します。
+
+<Callout type="info">
+  構文や型情報から十分な証拠が得られるミスだけを lint の対象にしました。
+  アーキテクチャとプロダクトの意図は、引き続きレビューに残します。
+</Callout>
+
+## `CLAUDE.md` だけでは足りなかった理由
+
+これらのルールの多くは、`CLAUDE.md` やリポジトリのスキルにすでに書かれていました。エージェントはルールをそのまま引用してきたにもかかわらず、そのルールが禁止するまさにそのパターンを生成してきました。エージェントファイルはモデルにルールを見せるだけです。それに従うかどうかは、開いたファイル、プロンプト、そして長いコンテキストウィンドウを耐え抜いたもの次第のままです。
+
+リポジトリの側も悪い例を提示していました。ミラーされた pending 状態、生の `fetch`、`as unknown as` だらけのファイルを開けば、エージェントは過去にコンパイルが通りレビューも通過した具体的なコードを目にします。その例を続けて書くのは簡単です。`CLAUDE.md` の文章は別の場所にあります。エージェントファイルを長くすれば確率は改善しましたが、悪いパッチはそれでも有効なコードのままでした。
+
+<PatchGate />
+
+Lint はコードが生成された後で走ります。同じ AST ノードには、それが Claude のコードか、Cursor のコードか、別のモデルや私が書いたコードかに関わらず、同じエラーが出ます。
+
+エージェントファイルは残しました。意図を説明し、好ましい抽象化の名前を挙げる場所としては、依然として正しいからです。機械的にテストできる指示 1 つ 1 つには、ルールも追加しました。今では説明は `CLAUDE.md` の側にあり、ゲートはローカルと CI で走ります。
+
+## まずは自分自身のスロップから
+
+見つけられる限りの厳格なプリセットを全部入れるところからは始めませんでした。始めたのは、すでに 2 回以上書いていたレビューコメントです。リストに挙がったのは、デザインシステムのプリミティブの代わりに置かれる生の UI 要素、エフェクトで同期される派生状態、手書きのミューテーション状態、場当たり的な query キー、小さすぎるモジュール、boolean props で制御される巨大コンポーネントでした。簡単に検出できるものもあれば、linter が決して持ち合わせないプロダクトの文脈を必要とするものもありました。
+
+デザインシステムの外にある `<button>` は AST の事実です。ミューテーションの隣にある `isPending` という名前の `useState(false)` 変数は強いローカルシグナルです。循環的複雑度 34 の関数は測定できます。たとえば、検索をすべてのキーストロークで発火させるべきかを linter が知ることはできません。リセットが `key={id}` に属すべきか、ID を変えたイベントに属すべきかを決めることもできません。
+
+ルールを書く前に、リストを 3 つのクラスに分けました：
+
+<DecisionList
+  rows={[
+    { need: "機械的なリグレッション", pick: "エラー", why: "構文やインポートグラフだけで十分な証拠になる。" },
+    { need: "既存の測定可能なスメル", pick: "警告＋ラチェット", why: "シグナルは有用で、バックログが存在する。" },
+    { need: "意図やアーキテクチャ", pick: "レビューかテスト", why: "正しい答えは振る舞いに依存する。" },
+  ]}
+/>
+
+ラチェットとは、現在のカウントは当面そのままでよいが、増やすことはできない、という意味です。誰かが警告を直せば、許容カウントもそれに合わせて下がります。
+
+この切り分けは、linter の選択よりも重要でした。ルールがあちこちで発火して誰にも信頼されなくなれば、最初の反応は `oxlint-disable` になります。
+
+## まずリポジトリを測る
+
+追加する前に、候補のルールをすべて両方のアプリケーションに対して走らせました。必要だったのは検出件数と、リポジトリからの実例をいくつかです。最初の結果は良好でした。あるグループのルールは、両アプリで検出件数ゼロでした。これらはすぐにエラーにできました。移行 diff は不要で、最初のリグレッションを防ぐだけの役割です。
+
+例としては、`oxc/no-accumulating-spread`、`oxc/only-used-in-recursion`、定数比較、throw の欠落、そしていくつかの無意味な制御フローのルールが挙がりました。`no-accumulating-spread` はとりわけ優れたエージェント向けルールです。reduce のループ内にある魅力的に見える `{ ...accumulator, [key]: value }` パターンを検出します。これは静かに、線形の処理を繰り返しコピーに変えてしまいます。
+
+プローブではおよそ 30 個の候補が見つかりました。ルール名とプラグインの挙動を確認した後、28 個がエラーとして採用されました。
+
+悪くない結果でしょう？ まだです。この結果には重要な失敗が隠れていました。最初のプローブに書いた 2 つの名前は、存在しないものでした。Oxlint は設定エラーを返していたのに、私のスクリプトは `: error` を含む行だけを数えていました。カウントは `0` となり、まるでクリーンなルールのように見えたのです。何かを数える前に、プロセスの終了コードを確認してください。プローブを、まず失敗を検出し、Oxlint がコマンドを受け付けた後にだけ検出結果をパースする形に書き換えました。
+
+```bash
+output_file="$(mktemp)"
+
+if ! npx oxlint -A all -W typescript/no-unnecessary-condition \
+  --type-aware src >"$output_file" 2>&1; then
+  sed -n '1,80p' "$output_file"
+  exit 1
+fi
+
+# Count or parse findings only after the command itself succeeds.
+```
+
+警告 severity でもプローブします。有効な実行なら終了コード 0 のままであり、無効なルール名や設定は失敗したままです。最後に、実際のファイルに対して `oxlint --print-config path/to/file.ts` を実行します。プラグインのカテゴリやネストされた設定は、テストしていると思っている 1 つのルール以上のものを有効にしていることがあります。
+
+## 3 つのティア
+
+ルールを測定した後、3 つのグループに分けました。
+
+### ティア 1：検出ゼロはエラーに
+
+正当な検出がひとつもないルールは、すぐにエラーにします。ここは安上がりな部分です。維持すべきベースラインも、議論すべき無関係なクリーンアップもありません。
+
+さらに、関数がまだコンテキスト内にあるうちにエージェントへフィードバックを返せます。コードが生成され、Oxlint が正確なノードを指し、次の試みで直せるのです。
+
+### ティア 2：小さなバックログを直してからエラーに
+
+次のグループには約 220 件の検出がありました。152 件に autofix を試したところ、51 ファイルにわたる 77 件、およそ 51% が解消されました。次に `oxlint --fix .` を試しました。悪い考えでした。警告ティアのルールも修正可能だったため、248 ファイルが変更されてしまったのです。出力自体は有効でしたが、レビューに使える diff ではなかったので破棄しました。
+
+昇格させるルールだけを含む一時的な config を生成しました。これで本番の diff は 15 ファイルまで縮みました。残りのケースは手動での修正が必要でした。以来、ルールの発見、広範な autofix、severity の変更は、別々のステップとして扱っています。
+
+### ティア 3：警告がバックログを測る
+
+最後のグループは、良いシグナルと既存の大きな問題を抱えていました。
+
+<RankBars
+  bleed
+  mono
+  title="既存コードでの各ルールの検出件数"
+  rows={[
+    { label: "no-unnecessary-condition", value: 691, mark: "lilac", sub: "型システムが変化しないと保証している分岐" },
+    { label: "no-unnecessary-type-assertion", value: 327, mark: "lilac", sub: "型を変えないアサーション" },
+    { label: "no-useless-undefined", value: 258, mark: "amber", sub: "明示的な undefined のノイズ" },
+    { label: "prefer-nullish-coalescing", value: 219, mark: "lilac", sub: "0 や \"\" が正当でありうる場所の ||" },
+    { label: "prefer-string-replace-all", value: 175, mark: "amber", sub: "グローバル置換のための正規表現の仕組み" },
+    { label: "catch-error-name", value: 165, mark: "amber", sub: "一貫しないエラー変数名" },
+    { label: "no-negated-condition", value: 85, mark: "amber", sub: "逆に書かれた分岐" },
+    { label: "consistent-function-scoping", value: 57, mark: "amber", sub: "クロージャに依存しないネストされた関数" },
+  ]}
+  legend={[
+    { label: "typescript ルール", mark: "lilac" },
+    { label: "unicorn ルール", mark: "amber" },
+  ]}
+/>
+
+<NumberBand value="1,977" note="1 つのプルリクエストで直すには多すぎる">
+  8 つのルールによる検出件数。まだ 1 つも有効化していない時点の値です。
+</NumberBand>
+
+合計は 1,977 件でした。これをすべて一度にエラーにする合理的なプルリクエストは存在しません。エラーにすれば、ほぼすべての有用な変更が止まります。通常の警告のままにすれば、ターミナルの飾りと化します。警告として残し、後から触ったファイル用のゲートを追加しました。
+
+最初の 2 つのルールだけで、型によってすでに排除済みの状態への防御や、すでに持っている型へのアサーションが 1,018 か所見つかりました。生成されたコードはこれを頻繁にやります。チェックは安全に見え、キャストは正確に見えます。型認識ルールはより良い問いを投げます：どちらかは情報を追加したか？ 修正の中には 1 文字のものもありました。その 1 文字を削除すると、プログラムがすでに証明していた型が再び見えるようになります。
+
+Oxlint はこれらのルールを型認識エンジン経由で実行します。追加の `oxlint-tsgolint` パッケージと TypeScript 7 以降が必要です。
+
+```bash
+npm add -D oxlint@latest oxlint-tsgolint@latest
+npx oxlint --type-aware
+```
+
+その後、同じ設定をルートの config に移しました：
+
+```ts
+import { defineConfig } from "oxlint";
+
+export default defineConfig({
+  plugins: ["oxc", "typescript", "unicorn"],
+  options: {
+    typeAware: true,
+    reportUnusedDisableDirectives: "error",
+  },
+  rules: {
+    "oxc/no-accumulating-spread": "error",
+    "oxc/only-used-in-recursion": "error",
+    "typescript/no-unnecessary-condition": "warn",
+    "typescript/no-unnecessary-type-assertion": "warn",
+    "typescript/prefer-nullish-coalescing": "warn",
+    "unicorn/no-useless-undefined": "warn",
+  },
+});
+```
+
+型認識 lint は遅く、正しい TypeScript プロジェクトグラフを必要とします。モノレポでは、ビルド依存を先に宣言し、各 `tsconfig` のスコープを狭く保ちます。ルートの `include: ["**/*"]` はこれを痛いほど遅くしえます。
+
+## 悪いコードの実例
+
+以下はそのブランチでの 8 件の検出です。いくつかの名前は短縮しましたが、悪いパターン、修正、ルール、severity は実際に出荷したものです。
+
+### 1. ループのたびにアキュムレータをコピーする
+
+悪い例：
+
+```ts
+const rowsById = rows.reduce<Record<string, Row>>(
+  (acc, row) => ({ ...acc, [row.id]: row }),
+  {},
+);
+```
+
+修正後：
+
+```ts
+const rowsById = Object.fromEntries(
+  rows.map((row) => [row.id, row]),
+);
+```
+
+このスプレッドは、それまでに収集したすべてのプロパティをループのたびにコピーします。コードは線形に見えて、静かに 2 次的なアロケーション作業をしています。`oxc/no-accumulating-spread` はエラーです。検出ゼロで導入したので、最初の新しい 1 件が即座に失敗します。
+
+### 2. 型を消してから新しい型をアサートする
+
+悪い例：
+
+```ts
+readableSteps:
+  params.readableSteps as unknown as Record<string, unknown>[],
+```
+
+修正後：
+
+```ts
+readableSteps: params.readableSteps.map(toSerializableStep),
+```
+
+`as unknown as` は何も変換せず、何も検証しません。型付きのアダプタを使えば、コンパイラがチェックできるコードの中で形状の変換を行えます。`anti-slop/no-chained-type-assertions` は警告です。この本番ファイルに触れると、staged-file チェックが失敗に変えます。
+
+### 3. 何も証明しない型の構文を足す
+
+悪い例：
+
+```ts
+const incoming = data[id]!;
+const typedItems = items as ItemInstance<TreeItemData>[];
+```
+
+修正後：
+
+```ts
+const incoming = data[id];
+const typedItems = items;
+```
+
+型認識パスは、`data[id]` が存在することと、`items` がアサートされた型を持つことをすでに知っていました。追加された記号は自信の見せかけでした。型認識パスは `typescript/no-unnecessary-type-assertion` を警告として報告します。変更されたファイルでは削除が必須になります。
+
+### 4. ミューテーション状態を手動でミラーする
+
+悪い例：
+
+```tsx
+const mutation = useMutation({ mutationFn: save });
+const [isSubmitting, setIsSubmitting] = useState(false);
+
+async function onSave() {
+  setIsSubmitting(true);
+  try {
+    await mutation.mutateAsync();
+  } finally {
+    setIsSubmitting(false);
+  }
+}
+```
+
+修正後：
+
+```tsx
+const mutation = useMutation({ mutationFn: save });
+
+return (
+  <Button disabled={mutation.isPending} onClick={() => mutation.mutate()}>
+    Save
+  </Button>
+);
+```
+
+この形では、同じライフサイクルに対する情報源が 2 つになります。リトライの最中、呼び出しの重複、更新の合間の例外で、両者は食い違い得ます。`company/no-manual-pending-state` はエラーです。検出ゼロで導入され、レビュー前に重複した状態を食い止めます。
+
+### 5. 派生状態をエフェクトで同期する
+
+典型的な形は `a → effect → setB` です。ある値が変わり、エフェクトがレンダリングの後にそれに気づき、次に 2 つ目の状態変数が追いつきます。
+
+悪い例：
+
+```tsx
+useEffect(() => {
+  setVisibleRows(filterRows(rows, query));
+}, [rows, query]);
+```
+
+修正後：
+
+```tsx
+const visibleRows = filterRows(rows, query);
+```
+
+これは、レンダリング中に計算できる値のために、古いレンダリングを 1 回、別の状態遷移を 1 つ、依存関係の帳簿管理を 1 組追加します。2 つ目の形は、同じ事実を 2 回保存します：
+
+```tsx
+const [status, setStatus] = useState<"idle" | "running">("idle");
+const [isRunning, setIsRunning] = useState(false);
+
+useEffect(() => {
+  setIsRunning(status === "running");
+}, [status]);
+```
+
+モデルのフィールドを 1 つに保ち、そのビューを派生させます：
+
+```tsx
+const [status, setStatus] = useState<"idle" | "running">("idle");
+const isRunning = status === "running";
+```
+
+エフェクトは、遅延されたイベント処理としても現れます：
+
+```tsx
+const [country, setCountry] = useState("");
+const [city, setCity] = useState("");
+
+useEffect(() => {
+  setCity("");
+}, [country]);
+```
+
+結びついた値は、その原因を変えるイベントの中でリセットします：
+
+```tsx
+const [address, setAddress] = useState({ country: "", city: "" });
+
+function selectCountry(country: string) {
+  setAddress({ country, city: "" });
+}
+```
+
+クリーンなファイルでは `company/no-use-effect` がエラーになります。許可リスト入りしたファイルには `EFFECT:` による正当化が必要で、それでも touched-file チェックを通らなければなりません。このルールは `a → effect → setB` のデータフロー全体を理解しません。フックの呼び出しを拒否するだけです。本当の外部同期には、許可リストへの登録と、システム名を書いた `EFFECT:` コメントが必要です。
+
+### 6. オブジェクトスプレッドの中に制御フローを隠す
+
+悪い例：
+
+```ts
+const node = {
+  id,
+  ...(folderCount > 0 ? { folderCount } : {}),
+  ...(children.length > 0 ? { children } : {}),
+};
+```
+
+修正後：
+
+```ts
+const node: FolderNode = { id };
+
+if (folderCount > 0) node.folderCount = folderCount;
+if (children.length > 0) node.children = children;
+```
+
+最初のバージョンは使い捨てのオブジェクトを生成し、2 つの分岐を記号の中に隠します。代入にすれば、デバッグ時に省略のルールが一目で分かります。`anti-slop/no-conditional-empty-object-spread` は警告で、ファイルに触れるとブロッキングに変わります。
+
+### 7. `fetch` で型付きクライアントを迂回する
+
+悪い例：
+
+```ts
+const response = await fetch(
+  `/api/icons?slugs=${encodeURIComponent(slugs.join(","))}`,
+);
+const icons = await response.json();
+```
+
+修正後：
+
+```ts
+const icons = useQuery(
+  api.appIcons.queryOptions({ input: { slugs } }),
+);
+```
+
+生のリクエストは、oRPC と TanStack Query がすでに所有している URL 処理、エラー処理、レスポンスの型付け、キャッシュの挙動を作り直します。`company/no-client-fetch` は警告で、touched-file チェックがブロックします。型付きトランスポートをブートストラップするコードには、狭い範囲の抑制を残せます。
+
+### 8. 型の分かっているパラメータを `object` に広げる
+
+悪い例：
+
+```ts
+function mapDocument(raw: object) {
+  const document = raw as ProcessingDocument;
+  return normalize(document);
+}
+```
+
+修正後：
+
+```ts
+function mapDocument(document: ProcessingDocument) {
+  return normalize(document);
+}
+```
+
+呼び出し側はすでに型を知っていました。最初の関数はその情報を捨てて、チェックされていないアサーションで作り直します。`anti-slop/no-object-parameters` は警告のままとしました。`WeakSet<object>` による循環検出のようなコードでは、`object` が依然として正しい境界だからです。
+
+## プロジェクトに必要だったルール
+
+汎用のプラグインで多くをカバーできましたが、このリポジトリの中でしか意味を持たない問題もありました。
+
+### 複雑度の上限
+
+複雑度の上限を設けたかったのですが、古いコードベース全体に 1 つの数字を課すと即座に失敗し、全員に無視することを教えることになります。通常のファイルには妥当な上限を設定しました。既知のレガシーファイルには、現時点で最悪の関数に基づいた明示的な上限を与えました。
+
+```ts
+export default defineConfig({
+  rules: {
+    complexity: ["error", 20],
+  },
+  overrides: [
+    {
+      files: ["src/features/legacy-runner.ts"],
+      rules: {
+        complexity: ["error", 34],
+      },
+    },
+  ],
+});
+```
+
+34 の関数は 35 にできません。そのファイルの新しい関数も 34 未満に保たれます。古い関数が改善されたら、override を下げていきます。`max-statements` と `max-params` も試しました。995 件と 136 件の検出が出ましたが、同じく密度の高いファイルに集中していて、シグナルの質は劣っていました。complexity を残し、他の 2 つは止めました。
+
+### プロジェクトの名前を持つルール
+
+次は、このコードベースで名前を与えるに値するほど具体的なパターンです。残したものは次の通りです：
+
+- `no-manual-pending-state`：検出ゼロでエラー。
+- `no-memo-under-react-compiler`：315 件の検出で警告。
+- `no-tiny-module`：慎重にフィルタリングした 8 件の検出で警告。
+- `no-boolean-prop-explosion`：4 件の検出で警告。
+- `react/forbid-elements`：プリミティブ層の外に 91 個の生 UI 要素で警告。
+
+上で出した `no-manual-pending-state` の例は、この仲間の 1 つです。ミューテーション状態がそのライフサイクルの唯一の情報源であり続けます。ビジターを書くのは簡単でした。時間の大半は誤検出のフィルタリングに消えました。
+
+tiny-module ルールは、テスト、型のみのファイル、フレームワークのエントリポイントを除外しました。boolean-prop ルールは、DTO やオプションバッグではなく、`*Props` 型の上のオプショナル boolean だけを数えました。生の要素は `src/components/ui` とデザインシステムでは許可しました。それらのモジュールはラップするために存在するからです。
+
+最初の grep による見積もりは、10 倍違うこともありました。ルールが AST の文脈を持つと、それらの一致の大半は消えました。正例テストと負例テスト、そしてリポジトリからの件数を得られるまで、カスタムルールは残しませんでした。そうでなければ、それはビジターの中に隠れた私の意見に過ぎません。
+
+## `anti-slop` のベンダリング
+
+ローカルのルールが動くようになった後、[`dmmulroy/anti-slop`](https://github.com/dmmulroy/anti-slop/commit/6d53855) の 15 個のルールをすべて `tools/oxlint/anti-slop/` にコピーしました。コミット `6d53855` にピン留めし、MIT ライセンスを同梱しています。リポジトリ側の変更は `05c03371` として入ったので、正確なソースは後から簡単にレビューできます。
+
+README は、プラグインをベンダリングしてリポジトリに合わせて変更することを推奨しています。まさに私がやりたかったことです。ただ、例示されている severity の大半には同意しませんでした：
+
+<DecisionList
+  rows={[
+    { need: "汎用ルール", pick: "`error` 3、`warn` 10、`off` 2", why: "アップストリームの例：15 個すべてが `error`。" },
+    { need: "テストファイル", pick: "型証拠ティアは除外", why: "アップストリームの例：別ティアなし。" },
+    { need: "`no-module-mocking`", pick: "`tests/integration` では `warn`", why: "アップストリームの例：`error`。" },
+    { need: "`no-runtime-typeof`", pick: "`off`", why: "アップストリームの例：`error`。" },
+    { need: "Effect ルール", pick: "スキップ", why: "アップストリームではオプトインのプラグイン。このプロジェクトは Effect を使っていない。" },
+  ]}
+/>
+
+15 個すべてをエラーとして有効にすると、ここではおよそ 2,400 件の失敗が出ました。うち 713 件が `require-safety-comment-for-type-assertion` でした。この状態ではゲートがあるとは言えません。すべての作業をブロックする、大きな移行レポートがあるだけです。
+
+開始時の severity は件数に決めさせました。その上で、一致内容を読みました。`no-object-parameters` の 1 件は本物でした。型の分かっている値を `object` に広げて、すぐにキャストで戻しているものです。修正版は上の例にあります。`no-reflect-get` の検出はすべて、`Proxy` のトラップの中の `Reflect.get` でした。`no-object-parameters` の検出の大半は `WeakSet<object>` の循環検出器で、そこでは `object` が正しい境界でした。そのため、これらのルールは警告のままとしました。AST の一致は本物でしたが、エラーにするとこのリポジトリでは正しいコードを拒否することになります。
+
+ロールアウトでは、もっと恥ずかしい問題も見つかりました：`tools/oxlint` には lint スクリプトがなかったのです。ルールを強制するプラグインたちこそ、そのルールを回避している唯一のコードでした。修正後、`turbo lint` は 7 パッケージではなく 8 パッケージをカバーしました。ツーリングパッケージは、アクティブな 259 ルールすべてを通過しています。
+
+意図的に 2 つの除外を残しました。ベンダリングした `anti-slop/**` ディレクトリは無視されたままにします。コピーしたソースをフォーマッタに書き換えられない状態で、アップストリームの diff をレビューしたいのです。型証拠ルールも `company/**` の内側ではオフにします。Oxlint の JavaScript プラグインは TypeScript の型情報なしで AST ノードを受け取るため、ルールのコードは緩いノードの形を手作業で狭める必要があります。そこでルールを強制するなら、ESTree の型をローカルで再現することになります。証拠を増やさずにノイズを増やすだけです。
+
+ツーリングパッケージには、依然として自身の `jsPlugins` エントリが必要でした。ベースの config はそれらのプラグインを参照しており、Oxlint は定義しているパッケージの内側であっても、未知のプラグイン名を設定エラーとして扱います。README の `.claude/**` と `.cursor/**` の無視設定は省きました。こちらでは lint はパッケージディレクトリの中で走るので、それらのフォルダはすでにスコープ外でした。
+
+ベンダリングによってルールは検査可能になりました。一致内容を読むことで、このリポジトリで使えるものになりました。
+
+## バックログを動かす
+
+### 許可リストが守れるのはクリーンなファイルだけ
+
+新しい `useEffect` 呼び出しを禁止したかったのですが、すでに 82 ファイルが使っていました。そこで、それらのファイルを許可リストに入れ、`no-use-effect` をそれ以外のすべての場所でエラーにしました。これで、クリーンなファイルが最初の effect を手に入れることは止められました。しかし、21 個の effect を持つファイルが 22 個目を足すことは、許されたままでした。
+
+これがファイル単位の除外の問題です。ファイルのリストは凍結されますが、除外されたファイルの内側の違反は増え続けられます。まともなラチェットは現在のカウントを保存し、増加を拒否します。カウントが下がれば、ベースラインもそれに従って下がります。ファイルの許可リストだけでは、それができません。
+
+許可リストのファイル内では、2 つ目のルールとして、すべての effect が外部システムとクリーンアップの挙動を名指しする `EFFECT:` コメントを携えることを要求しました。上の派生状態の例は、外部システムの名前を正直に挙げられません。effect であるべきではないのです。本当の外部同期なら、自分を説明できます：
+
+```tsx
+// EFFECT: subscribes to the run SSE stream; cleanup closes the connection.
+useEffect(() => {
+  const stream = connectToRun(runId);
+  return () => stream.close();
+}, [runId]);
+```
+
+ルールは 15 文字未満のコメントと、`needed`、`required`、`todo` で始まる中身のない文言を拒否します。もちろん、より長い無意味なコメントを書くことは可能です。ルールがするのは、その判断をレビューで見える程度に可視化することだけです。
+
+### 触ったファイルは自分の警告の代価を払う
+
+警告のカウントが下がるのは、その警告が最終的に誰かをブロックするときだけです。リポジトリは 1,977 件の警告バックログを抱えたままでした。ステージされたすべてのファイルをクリーンにする、という条件です。`lint-staged` がこれを自動化しました：
+
+```json
+{
+  "lint-staged": {
+    "*.{js,jsx,ts,tsx,mjs,cjs}": "oxlint --deny-warnings --no-ignore"
+  }
+}
+```
+
+エラーは常にブロックします。警告は、ステージされたファイルについてだけエラーに変わります。最初はここで混乱しました。通常の `oxlint .` は警告があっても成功で終了します。pre-commit のコマンドには `--deny-warnings` が必要です。なければ、何も強制されていません。
+
+フックを有効にする前に、クリーンアップのコストを測りました：
+
+<ShareGrid
+  title="警告を持つファイル"
+  part={605}
+  total={1192}
+  label="警告を 1 件以上持つファイル"
+  stats={[
+    { value: "3", label: "影響ファイルの警告の中央値" },
+    { value: "13", label: "90 パーセンタイル" },
+    { value: "130", label: "最悪のファイル" },
+  ]}
+/>
+
+中央値のファイルで 3 件の警告は許容範囲でした。130 件のファイルには、抜け道と、プルリクエストでの明示的な注記が必要でした。
+
+新しいフックは、それを追加したコミット自身をブロックしました。既存の警告を 9 件抱えた WebSocket フックをステージしていたので、コミットできるようになるまでに、直すか正当化する必要がありました。さらに、カスタムルールパッケージ内の 2 件の警告も見つけました。以前の autofix が間違ったディレクトリから実行され、その 2 件を黙って見逃していたのです。
+
+## lint が止まる場所
+
+### 正直な抑制は残す
+
+いくつかの検出は、正しいコードでした。ある `useCallback` は、2 つの effect が使う同一性を制御していました。React Compiler のガイダンスに従って削除すると、レンダリングのたびに WebSocket を再作成することになっていました。ある生の `fetch` は、プロジェクトの型付きトランスポートが必要とするトークンを発行していました。それをトランスポート経由にルーティングすると、依存関係の循環が生まれます。あるオブジェクトスプレッドは、実行時に必要な API フィールドについて、古くなったサードパーティの型を意図的に迂回していました。削除すれば lint は満たされますが、TypeScript エラー `TS2353` が発生し、冪等性が壊れるリスクも生じます。
+
+これらの場所には、狭い範囲の抑制を残し、理由を書き残しました。
+
+```ts
+// oxlint-disable-next-line project/no-client-fetch -- This request mints the
+// token required to construct the typed transport; using it here is cyclic.
+const token = await fetchToken();
+```
+
+抑制コメントは、それが許可するコードパターンよりも多くの証拠を運んでいるなら、問題ありません。未使用の抑制はエラーです。コードが変われば、古い抜け道も消えなければなりません。
+
+### プロダクトの判断はレビューに残す
+
+最初の悪いプラクティスのリストから 3 つの項目は、レビュー専用のままとしました。linter は、prop で同期されるリセットが `key={id}` になるべきか判断できません。即時の Query キーが意図的なライブ検索を表しているのかも分かりません。さらに、React の追加の状態が、キャッシュなのか、下書きなのか、楽観的なオーバーレイなのか、本物の UI ステートマシンなのかも見分けられません。3 つすべてにヒューリスティクスは書けますが、ノイズだらけになるでしょう。欠けている入力はプロダクトの意図だからです。
+
+これらは、集中したレビュー、インポート境界まわりのアーキテクチャテスト、小さなランタイムテストに任せました。AST ルールがプロダクトの仕様になりすますべきではありません。
+
+## 最終的なセットアップ
+
+これらすべてを経て、最終的なセットアップはかなり地味なものになりました：
+
+1. 高速な構文ルールが、エディタとステージされたすべてのファイルで走ります。
+2. 検出ゼロのルールはエラーであり、リグレッションを即座に拒否します。
+3. 型認識のスメルは、測定済みの警告として可視のまま残ります。
+4. ステージされたファイルは警告を拒否して実行され、バックログをローカルで燃やし尽くします。
+5. 型チェック、テスト、本番ビルドは、別々のゲートのままです。
+6. レビューは意図、所有権、アーキテクチャを扱います。
+
+エージェントは、コードがまだコンテキスト内にあるうちに、安価なエラーを最初に受け取ります。CI はより遅いチェックを実行します。レビューは、300 個目の冗長なキャストを探す代わりに、設計に時間を使えます。
+
+役に立つ資料は、[Oxlint config reference](https://oxc.rs/docs/guide/usage/linter/config-file-reference) と [type-aware linting guide](https://oxc.rs/docs/guide/usage/linter/type-aware.html) です。[CLI reference](https://oxc.rs/docs/guide/usage/linter/cli) は警告のしきい値、`--deny-warnings`、フォーマット、config の探索を扱っています。
+
+以上です。lint だけでコードベースをクリーンに保つことはできません。同じ機械的なミスが永遠にレビューへ届くのを止めることはできます。うまくいったのは、最初に測定した部分です。クリーンなルールはエラーになり、大きなバックログは可視のまま保たれ、触ったファイルは自分の警告の代価を払わなければなりません。今では、誰も見ないターミナル出力に座っている代わりに、警告カウントは下がっていきます。
+
+AI はコードを安価に生産できるようにしました。だからこそ、実行可能な形を持つ好みがいっそう有用になります。自分のリポジトリで試すなら、最初にルールを測定してください。私は、偽のゼロと、248 ファイルに触れた autofix の後に、それを学びました。

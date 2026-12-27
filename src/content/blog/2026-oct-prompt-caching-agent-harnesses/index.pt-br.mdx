@@ -1,0 +1,377 @@
+---
+title: "Cache de prompt em agentes de código: como o cache de prompt funciona em vários harnesses."
+seoTitle: "Como o cache de prompt funciona em harnesses de agentes de código"
+ogImage: "/images/prompt-caching-og.png"
+description: "Agentes de código reenviam o contexto completo a cada turno e os provedores fazem cache por correspondência exata de prefixo. Veja como cada harness molda esse prefixo e por que a economia difere."
+date: "2026-10-14"
+slug: "prompt-caching-agent-harnesses"
+draft: false
+tags:
+  - "llm-inference"
+  - "prompt-caching"
+  - "claude-code"
+  - "codex"
+  - "opencode"
+  - "ai-coding"
+faqs:
+  - question: "Por que trocar de modelo deixa um turno lento?"
+    answer: "Cada modelo tem o próprio cache. O prompt idêntico é um prefixo novo para o outro modelo, então a requisição inteira é recomputada."
+  - question: "Editar o CLAUDE.md no meio da sessão vale imediatamente?"
+    answer: "No Claude Code, o contexto do projeto é lido no início da sessão, então edições no meio da sessão esperam uma nova sessão ou um limite de compactação."
+  - question: "Qual harness faz cache melhor?"
+    answer: "O cache fica no provedor para todos eles. A diferença é o quanto cada harness mantém o prefixo estável. O Claude Code documenta a lista de invalidações, o pi e o opencode v2 reconstruem um prefixo mais curto na compactação, e os demais dependem dos padrões do provedor, então o formato da sessão decide a taxa de acerto."
+---
+
+import "katex/dist/katex.min.css";
+import PrefixCacheStructure from "@/components/mdx/PrefixCacheStructure";
+import PrefixCacheWorkflow from "@/components/mdx/PrefixCacheWorkflow";
+import { BlockRows } from "@/components/paper/BlockRows";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { Chain } from "@/components/paper/Chain";
+import { LineFigure } from "@/components/paper/LineFigure";
+
+Alguns turnos são rápidos e baratos. Alguns turnos são lentos sem motivo aparente. Mesmo modelo, mesmo repositório, mesma sessão. A diferença quase nunca é o modelo. É se o começo da requisição ainda corresponde ao que o provedor processou recentemente.
+
+Esse começo é o prefixo. Em workloads de agentes, é a parte que vale a pena engenheirar.
+
+## O prefixo é a chave do cache
+
+O modelo não lembra da sessão. A cada turno, o harness reenvia o contexto completo: o prompt do sistema, o contexto do projeto, todas as mensagens e resultados de ferramentas anteriores, mais a nova mensagem. Assim, a maior parte de cada requisição é idêntica à anterior.
+
+O provedor evita reprocessar essa parte idêntica ao comparar o início da requisição com conteúdo que processou recentemente. Só o que mudou depois da correspondência é recomputado. A parte em cache é cobrada a uma tarifa menor.
+
+A correspondência é exata. Uma mudança em qualquer ponto do prefixo recomputa tudo depois dela. Não existe cache por arquivo ou por segmento. Essa é a restrição dentro da qual todo harness precisa trabalhar.
+
+<BlockRows
+  bleed
+  title="Três turnos de uma sessão"
+  description="Três turnos de uma sessão. O turno 1 grava o prompt do sistema, o contexto do projeto e a mensagem 1 no cache. O turno 2 lê esses três do cache e grava a mensagem 2. No turno 3 o contexto do projeto mudou, então o prompt do sistema é lido do cache e tudo depois dele é computado novamente."
+  rows={[
+    {
+      label: "Turno 1",
+      blocks: [
+        { text: "sistema", mark: "amber" },
+        { text: "projeto", mark: "amber" },
+        { text: "mensagem 1", mark: "amber" },
+      ],
+    },
+    {
+      label: "Turno 2",
+      blocks: [
+        { text: "sistema", mark: "lilac" },
+        { text: "projeto", mark: "lilac" },
+        { text: "mensagem 1", mark: "lilac" },
+        { text: "mensagem 2", mark: "amber" },
+      ],
+    },
+    {
+      label: "Turno 3",
+      blocks: [
+        { text: "sistema", mark: "lilac" },
+        { text: "projeto, editado", mark: "rose" },
+        { text: "mensagem 1", mark: "rose" },
+        { text: "mensagem 2", mark: "rose" },
+        { text: "mensagem 3", mark: "rose" },
+      ],
+    },
+  ]}
+  legend={[
+    { label: "Lido do cache", mark: "lilac" },
+    { label: "Gravado no cache", mark: "amber" },
+    { label: "Computado novamente", mark: "rose" },
+  ]}
+  notes={[{ row: 2, block: 1, side: "below", text: "uma edição aqui: tudo depois dela é computado novamente" }]}
+/>
+
+## O que o motor realmente coloca em cache
+
+O mecanismo não é um modelo que lembra. É um cache de estado oculto. Durante a geração, um modelo autorregressivo faz dois tipos de trabalho muito diferentes.
+
+O prefill lê o prompt inteiro de uma vez e calcula o estado de chave-valor de cada token dele. Esse trabalho é pesado em computação e paralelo. O decode então gera um novo token por vez, lendo o estado de chave-valor construído durante o prefill. O decode é limitado por memória e serial. Em uma requisição longa, o prefill é uma fração pequena dos tokens, mas uma fração grande da computação.
+
+O estado de chave-valor é o que o cache armazena. Não é o texto. É o estado de atenção que o modelo calculou para cada token do prefixo: as chaves e os valores que cada etapa de atenção posterior lê. Quando uma nova requisição compartilha um prefixo com outra já processada, o motor reutiliza esse estado de chave-valor armazenado em vez de recomputá-lo, e começa o decode a partir do limite compartilhado.
+
+O vLLM implementa isso como automatic prefix caching. Ele coloca em cache os blocos de chave-valor das requisições que já processou e reutiliza esses blocos quando uma nova requisição chega com o mesmo prefixo. Uma nova requisição que compartilha um prefixo pula a recomputação da parte compartilhada.
+
+<PrefixCacheStructure title="A estrutura de dados do cache de prefixo" caption="O pool de blocos guarda todos os blocos. A fila de blocos livres acompanha os blocos que nenhuma requisição está usando. Cache blocks mapeia um hash de bloco a um ID de bloco. Request blocks mapeia uma requisição aos IDs de bloco alocados a ela." />
+
+A correspondência não é sobre o prompt inteiro. É bloco a bloco. O motor divide o estado de chave-valor em blocos de tamanho fixo. Cada bloco é identificado por um hash, e esse hash depende dos tokens do bloco mais o hash do bloco pai anterior a ele. Assim, o terceiro bloco não é identificado apenas pelos próprios tokens. Ele é identificado por esses tokens junto com o hash dos dois primeiros blocos.
+
+<BlockRows
+  title="Um token alterado quebra a cadeia"
+  description="Quatro blocos em cache, cada um com um hash que inclui o hash do bloco anterior a ele. Uma nova requisição tem os mesmos tokens, exceto por um token no bloco 1. O bloco 0 corresponde. O bloco 1 não corresponde, e os blocos 2 e 3 também não, porque o hash pai deles mudou."
+  rows={[
+    {
+      label: "No cache",
+      blocks: [
+        { text: "blk 0", mark: "lilac", sub: "h0 = H(t0)" },
+        { text: "blk 1", mark: "lilac", sub: "h1 = H(h0, t1)" },
+        { text: "blk 2", mark: "lilac", sub: "h2 = H(h1, t2)" },
+        { text: "blk 3", mark: "lilac", sub: "h3 = H(h2, t3)" },
+      ],
+    },
+    {
+      label: "Nova requisição",
+      blocks: [
+        { text: "mesmos tokens", mark: "lilac", sub: "h0: acerto" },
+        { text: "1 token difere", mark: "rose", sub: "novo hash: erro" },
+        { text: "mesmos tokens", mark: "rose", sub: "novo pai: erro" },
+        { text: "mesmos tokens", mark: "rose", sub: "novo pai: erro" },
+      ],
+    },
+  ]}
+  notes={[{ row: 1, block: 2, side: "below", text: "mesmos tokens, mas o hash pai mudou" }]}
+/>
+
+<PrefixCacheWorkflow title="Como uma nova requisição reutiliza o prefixo" caption="O scheduler calcula o hash do prompt da requisição, procura os blocos já computados, os marca como em uso para não sofrer eviction e aloca a nova cauda." />
+
+Esse hash encadeado é o que torna a correspondência de prefixo exata. Uma requisição corresponde a uma entrada de cache existente apenas quando, bloco a bloco, seus hashes se alinham desde o início. Um único token alterado muda esse bloco e toda a cadeia de hashes pais depois dele, e a correspondência para aí. O motor só coloca blocos completos em cache. Então um prefixo que termina no meio de um bloco não ganha nada do bloco parcial, não importa quanta parte dele seja compartilhada.
+
+O hashing também leva a chave do cache além do texto. O hash do bloco inclui entradas extras que tornam o bloco único, como um ID de adaptador LoRA, um hash de imagem multimodal ou um cache salt. Um cache salt isola uma requisição da outra em um ambiente compartilhado ou multi-tenant, então apenas requisições que concordam no mesmo salt podem reutilizar os blocos em cache. Isso é uma fronteira de correção e de segurança ao mesmo tempo.
+
+O limite crítico é em qual fase ele ajuda. O cache de prefixo só reduz a fase de prefill. Não reduz a fase de decode. Então ele dá um ganho grande quando o prompt é longo e a resposta é curta, e quase nada quando a resposta é longa, porque a maior parte do tempo é gasta gerando tokens novos que nunca estiveram no cache. É por isso que o cache é quase um almoço grátis na prática, mas não para todo formato de requisição.
+
+É por isso que a comparação entre harnesses não é sobre o modelo. Todo harness envia o mesmo tipo de requisição e atinge o mesmo cache. O harness decide quão estável é o prefixo, e o motor decide se esse prefixo estável já está no cache para reutilizar.
+
+## A economia do cache é o placar
+
+O cache de prompt abaixa a conta de tokens de entrada, não a de saída. Nos dois grandes provedores, uma leitura de cache custa aproximadamente 10% da tarifa base de entrada. Uma escrita de cache custa um pouco mais: 1.25x.
+
+Isso deixa os números nítidos. Escreva um prefixo uma vez e leia uma vez: cerca de 1.35x do custo de entrada comum, contra 2x para processar o mesmo prefixo duas vezes sem cache. Em dez requisições, uma escrita e nove leituras custam cerca de 2.15x, contra 10x sem cache.
+
+<NumberBand value="2.15x" note="contra 10x sem cache">
+  O custo de entrada de dez requisições sobre um mesmo prefixo em cache.
+</NumberBand>
+
+Então o harness que mantém seu prefixo estável não é um luxo. É a diferença entre uma conta de entrada de 2x e de 10x em uma sessão longa. É por isso que um harness pode pontuar muito melhor que outro no mesmo modelo: não porque o modelo é mais rápido, mas porque mais de cada requisição é servida do cache.
+
+<LineFigure
+  title="Custo de entrada de um prefixo, como múltiplo de uma leitura sem cache"
+  description="Custo de entrada contra o número de requisições no mesmo prefixo. O custo sem cache cresce de 1x a 10x em dez requisições. O custo em cache começa em 1.25x e chega a 2.15x."
+  series={[
+    {
+      name: "Sem cache",
+      mark: "rose",
+      dashed: true,
+      endLabel: "10x",
+      points: [[1, 1], [2, 2], [3, 3], [4, 4], [5, 5], [6, 6], [7, 7], [8, 8], [9, 9], [10, 10]],
+    },
+    {
+      name: "Com cache",
+      mark: "lilac",
+      endLabel: "2.15x",
+      points: [[1, 1.25], [2, 1.35], [3, 1.45], [4, 1.55], [5, 1.65], [6, 1.75], [7, 1.85], [8, 1.95], [9, 2.05], [10, 2.15]],
+    },
+  ]}
+  xTicks={[1, 2, 4, 6, 8, 10]}
+  yTicks={[0, 2, 4, 6, 8, 10]}
+  yFormat={(value) => `${value}x`}
+  xLabel="Requisições no mesmo prefixo"
+  notes={[{ x: 6, y: 1.75, text: "uma escrita a 1.25x,\ndepois releituras a 0.1x", dx: -34, dy: -64 }]}
+  caption="Uma escrita de cache a 1.25x, depois cada releitura a 0.1x. A linha com cache achata. A linha sem cache cresce a cada turno que recomputa o mesmo prefixo."
+/>
+
+Os números vêm da precificação dos próprios provedores. Na OpenAI, uma leitura em cache tem desconto de até 90% sobre a tarifa de entrada sem cache, e uma escrita de cache custa 1.25x. Na Anthropic, uma leitura de cache é 0.1x e uma escrita de cache é 1.25x. O formato é o mesmo nos dois.
+
+O multiplicador faz do prefixo uma alavanca real. Um prefixo estável paga a própria escrita na primeira releitura. Então a questão não é se o cache ajuda, mas quanta parte do seu prefixo você consegue manter estável, e se você pode arcar com torná-lo mais longo do que a sessão precisaria.
+
+### Quando um prefixo mais longo deixa de compensar
+
+Expandir um prefixo nem sempre é de graça, porque o conteúdo extra precisa ser gravado no cache uma vez antes de poder ser lido barato. A OpenAI publica o ponto de cruzamento: o menor comprimento de prefixo a partir do qual expandi-lo para um cache de 1024 tokens fica mais barato do que deixá-lo curto. Com leitura a 0.1x e escrita a 1.25x, o ponto de equilíbrio é
+
+$$L = 102.4 + \frac{1177.6}{N}$$
+
+em que N é o número de requisições que reutilizam o prefixo. O reuso derruba o ponto de cruzamento.
+
+<LineFigure
+  title="Comprimento de prefixo no ponto de equilíbrio (tokens)"
+  description="Comprimento de prefixo no ponto de equilíbrio contra o número de requisições que reutilizam o prefixo, em escala log. 691 tokens com 2 requisições, 220 com 10, 114 com 100 e 103 com 1,963 requisições. O piso é de 102.4 tokens."
+  xScale="log"
+  series={[
+    {
+      name: "Menor prefixo para o qual expandir até 1024 tokens fica mais barato",
+      mark: "lilac",
+      points: [[2, 691.2], [3, 494.9], [4, 396.8], [5, 337.9], [6, 298.7], [8, 249.6], [10, 220.2], [20, 161.3], [50, 125.9], [100, 114.2], [500, 104.8], [1963, 103]],
+    },
+  ]}
+  xTicks={[2, 10, 50, 100, 500, 2000]}
+  yTicks={[100, 300, 500, 700]}
+  xFormat={(value) => (value >= 1000 ? `${value / 1000}k` : String(value))}
+  xLabel="Requisições que reutilizam o prefixo"
+  reference={{ y: 102.4, label: "piso de 102.4" }}
+  notes={[{ x: 10, y: 220.2, text: "221 tokens\ncom 10 requisições", dx: 26, dy: -74 }]}
+/>
+
+Em dez requisições, expandir um prefixo original de pelo menos 221 tokens até 1024 tokens fica mais barato. Conforme o reuso cresce, o ponto de cruzamento se aproxima de 102.4 tokens. É por isso que um harness que mantém um prompt de sistema enorme estável vence em uma sessão longa, mas uma sessão minúscula sem reuso nunca vê o retorno.
+
+Uma ressalva honesta: não existe benchmark público e comparável que meça a taxa de acerto do cache de prompt entre Claude Code, Codex, pi e opencode na mesma tarefa. O cache fica no provedor, então uma comparação justa teria que fixar o modelo, o prompt e o provedor, e medir a taxa de acerto e o custo por execução. Ninguém publica isso. O que é citável é a economia dos provedores acima, mais a estratégia de prefixo documentada de cada harness. Então o ranking deste post é sobre o mecanismo documentado e o custo que ele produz, não uma pontuação medida de taxa de acerto.
+
+## O Claude Code documenta o prefixo
+
+O Claude Code é o exemplo mais claro porque escreve a estratégia. Ele ordena cada requisição para que o conteúdo que raramente muda venha primeiro:
+
+<Chain
+  title="Ordem da requisição no Claude Code: o que menos muda vem primeiro"
+  steps={[
+    { label: "Prompt do sistema", mark: "lilac", sub: "Instruções centrais,\ndefinições de ferramentas, estilo de saída\nMuda quando: carregamento de ferramentas, upgrade da CLI" },
+    { label: "Contexto do projeto", mark: "blue", sub: "CLAUDE.md, memória automática, regras\nMuda quando: início da sessão,\nclear ou compact" },
+    { label: "Conversa", mark: "amber", sub: "Mensagens e resultados de ferramentas\nMuda quando: a cada turno" },
+  ]}
+/>
+
+Uma mudança na camada de conversa mantém as duas primeiras camadas em cache. Uma mudança no prompt do sistema invalida tudo, porque todo o conteúdo posterior agora fica atrás de um prefixo diferente. O plan mode e o carregamento de skills anexam suas instruções como mensagens de conversa, então deixam o prefixo em cache intacto.
+
+Duas configurações não fazem parte do texto do prompt, mas fazem parte da chave do cache: o modelo e o nível de esforço. Troque qualquer uma no meio da sessão e o prompt idêntico vira um prefixo completamente novo. Esse é o turno lento depois de uma troca de modelo. O fast mode adiciona um header de requisição que também faz parte da chave, então a primeira requisição com ele ligado relê a conversa inteira.
+
+<BlockRows
+  stacked
+  title="Claude Code: quatro turnos"
+  description="Quatro turnos no Claude Code. O turno 1 processa a requisição inteira. Os turnos 2 e 3 leem o prefixo inalterado do cache e processam só a nova cauda. No turno 4 o modelo foi trocado, então tudo é computado novamente."
+  rows={[
+    { label: "Turno 1", note: "Ainda sem cache. A requisição inteira é processada.", blocks: [{ text: "sistema", mark: "amber" }, { text: "projeto", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Turno 2", note: "O prefixo inalterado é lido do cache.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "projeto", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Turno 3", note: "Só a nova cauda é processada.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "projeto", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "resposta 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
+    { label: "Turno 4: modelo trocado", note: "O modelo e o nível de esforço fazem parte da chave do cache. Tudo é computado novamente.", blocks: [{ text: "sistema", mark: "rose" }, { text: "projeto", mark: "rose" }, { text: "msg 1", mark: "rose" }, { text: "resposta 1", mark: "rose" }, { text: "msg 2", mark: "rose" }, { text: "resposta 2", mark: "rose" }, { text: "msg 3", mark: "rose" }, { text: "msg 4", mark: "rose" }] },
+  ]}
+  legend={[
+    { label: "Lido do cache", mark: "lilac" },
+    { label: "Novo", mark: "amber" },
+    { label: "Computado novamente", mark: "rose" },
+  ]}
+/>
+
+### O que invalida o cache
+
+O Claude Code documenta a lista completa de invalidações, o mais próximo de um manual de operações para latência de agentes. Qualquer um destes itens faz a próxima requisição perder parte ou todo o cache e depois reconstruí-lo:
+
+- **Trocar de modelo**: cada modelo tem o próprio cache. O mesmo prompt é um prefixo novo no outro modelo. O Claude Code pede confirmação da troca apenas enquanto o cache ainda está quente. Depois que o TTL expira, ele troca sem perguntar.
+
+- **Mudar o nível de esforço**: o esforço faz parte da chave do cache para o mesmo modelo.
+
+- **Alternar o fast mode**: adiciona um header que faz parte da chave.
+
+- **Conectar ou desconectar um servidor MCP**: as definições de ferramentas vivem no prompt do sistema. Se o servidor carrega ferramentas no prefixo, o conjunto muda e o cache invalida. Ferramentas deferred apenas anexam conteúdo novo, então mantêm o cache.
+
+- **Negar uma ferramenta inteira**: remover uma ferramenta embutida do contexto muda a camada do prompt do sistema.
+
+- **Compactar a conversa**: o resumo substitui o histórico, então a camada de conversa deixa de compartilhar prefixo com a antiga. A requisição de resumo reutiliza o cache quente, então um compact no meio da tarefa custa uma fração do tamanho do contexto. Compactar uma sessão de muito tempo atrás é o caso caro, porque o cache já expirou e o histórico completo é reprocessado.
+
+- **Atualizar o Claude Code**: uma versão nova muda o prompt do sistema ou as definições de ferramentas, então a primeira requisição reconstrói do topo.
+
+Algumas ações parecem que deveriam invalidar, mas não invalidam. Editar arquivos no repositório anexa um aviso de mudança de arquivo em vez de reescrever o histórico. Editar o CLAUDE.md no meio da sessão não invalida o cache, mas a edição também não vale até o próximo clear, compact ou reinício. Trocar o modo de permissão é seguro para o cache, exceto o plan mode com a configuração opusplan, que troca o modelo e portanto é uma troca de modelo. O rewind trunca de volta a um prefixo que já está em cache, então ele lê a entrada mais antiga em vez de construir uma nova.
+
+### Tempo de vida do cache
+
+Prefixos em cache expiram após um período de inatividade, e cada requisição que acerta o cache reinicia o timer. Então o cache fica quente enquanto você trabalha, e o primeiro turno de volta depois de se ausentar recomputa a entrada inteira.
+
+O Claude Code escolhe o TTL por bucket de requisição. Em uma assinatura Claude dentro do uso do plano, a conversa principal recebe uma hora e a maioria das requisições auxiliares recebe cinco minutos. Com uma chave de API, créditos de uso ou um provedor de nuvem, a conversa principal usa cinco minutos por padrão. Você pode definir o TTL você mesmo com as configurações promptCacheTtl e subagentPromptCacheTtl ou suas variáveis de ambiente.
+
+A escolha do TTL é um tradeoff real. O TTL de uma hora mantém uma sessão ociosa longa quente, mas cobra as escritas de cache a uma tarifa maior. Ele compensa quando você sai de uma sessão e volta. Ele custa mais em rajadas curtas que nunca ficam ociosas além de cinco minutos.
+
+O TTL é onde o custo de prefill e a latência se encontram. Um erro de cache em um prompt de sistema longo não só aumenta a conta. Também custa latência na primeira resposta, porque o prefixo compartilhado precisa ser recomputado antes que o modelo possa começar a gerar. A Anthropic documenta um padrão de pré-aquecimento para apps sensíveis a latência: envie uma requisição com max_tokens definido como 0 para carregar o prompt e gravar o cache, e retorne sem gerar. Isso remove a penalidade de latência de erro de cache na primeira interação real e reduz o time-to-first-token. O tradeoff é real: a requisição de aquecimento é uma escrita de cache normal, então ela cobra uma escrita se o prefixo ainda não estiver em cache. Ela também custa uma requisição real ao provedor. É o mesmo tradeoff que o opencode v2 faz com seu aquecimento keep-alive.
+
+### Escopo do cache
+
+O cache é efetivamente limitado a uma máquina e um diretório. O prompt do sistema embute o diretório de trabalho, a plataforma, o shell, a versão do OS e os caminhos de memória, então duas sessões em diretórios diferentes constroem prefixos diferentes e erram entre si. Sessões paralelas no mesmo diretório leem o cache umas das outras. O cache do provedor por baixo é mais amplo: ele é isolado entre organizações e às vezes entre workspaces, mas compartilhado entre quaisquer duas requisições com o mesmo modelo e prefixo.
+
+Esse escopo explica uma pegadinha comum. Worktrees do mesmo repositório têm cada uma seu próprio diretório de trabalho, então erram entre si mesmo o repositório sendo o mesmo. Um subagente começa a própria conversa com o próprio prompt de sistema e conjunto de ferramentas, então sua primeira requisição não lê o cache do pai. Um fork herda o pai exatamente, então lê.
+
+### Verifique a taxa de acerto do cache
+
+O desempenho do cache aparece como duas contagens de tokens que a API reporta em cada resposta. O Claude Code as expõe no objeto usage, que você pode ler em uma statusline ou em /usage.
+
+- **cache_creation_input_tokens**: tokens gravados no cache neste turno. São cobrados à tarifa de escrita de cache.
+
+- **cache_read_input_tokens**: tokens servidos do cache neste turno. São cobrados a aproximadamente 10% da tarifa de entrada padrão.
+
+Uma razão alta de leitura para criação significa que o cache está funcionando. Se a criação segue alta turno após turno, algo no seu prefixo está mudando. Esse é o diagnóstico. A lista de invalidações acima diz qual ação causou.
+
+O Claude Code trata essa razão como uma preocupação de nível de serviço, não uma curiosidade. A equipe que opera o produto monitora a taxa de acerto do cache como um SLA interno e dispara alertas sobre ela, porque alguns pontos percentuais de taxa de erro podem mudar custo e latência de forma significativa em uma frota de sessões de agentes. É por isso que o harness dedica tanto esforço a manter o prefixo estável: na escala em que o Claude Code roda, um prefixo instável não é alguns centavos desperdiçados, é uma regressão mensurável de latência e custo. A economia do provedor é a mesma para todos. O único trabalho do harness é manter a taxa de acerto alta.
+
+Para um resumo por sessão, rode /usage depois da primeira resposta. O Claude Code adiciona uma linha de cache de prompt ao bloco da sessão com a razão de acertos, a contagem de erros e se o cache está quente agora. Essa é a forma mais rápida de confirmar que um turno lento foi um erro de cache, não um modelo lento.
+
+## O Codex depende do provedor
+
+O Codex vai ao outro extremo. Ele não documenta uma estratégia de ordenação de prefixo. O cache é inteiramente o automatic prompt caching da OpenAI. O contexto renderizado completo vai para o cache, e um prefixo em cache continua elegível por cerca de 30 minutos depois da última escrita ou reutilização. Modelos mais antigos o mantêm por 5 a 10 minutos até uma hora.
+
+<BlockRows
+  stacked
+  title="Codex: quatro turnos"
+  description="Quatro turnos no Codex. O cache de prompt fica ligado por padrão. Os turnos 2 e 3 leem do cache o prefixo que corresponde. No turno 4 as instruções mudaram, então tudo depois da mudança é computado novamente."
+  rows={[
+    { label: "Turno 1", note: "O cache de prompt da OpenAI fica ligado por padrão.", blocks: [{ text: "instruções", mark: "amber" }, { text: "projeto", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Turno 2", note: "O prefixo renderizado completo precisa corresponder para reutilizar o cache.", blocks: [{ text: "instruções", mark: "lilac" }, { text: "projeto", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Turno 3", note: "Um prefixo em cache continua elegível por cerca de 30 minutos.", blocks: [{ text: "instruções", mark: "lilac" }, { text: "projeto", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "resposta 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
+    { label: "Turno 4: instruções alteradas", note: "Uma mudança antes de um breakpoint invalida tudo depois dela.", blocks: [{ text: "instruções", mark: "rose" }, { text: "projeto", mark: "rose" }, { text: "msg 1", mark: "rose" }, { text: "resposta 1", mark: "rose" }, { text: "msg 2", mark: "rose" }, { text: "resposta 2", mark: "rose" }, { text: "msg 3", mark: "rose" }, { text: "msg 4", mark: "rose" }] },
+  ]}
+  legend={[
+    { label: "Lido do cache", mark: "lilac" },
+    { label: "Novo", mark: "amber" },
+    { label: "Computado novamente", mark: "rose" },
+  ]}
+/>
+
+Isso significa que uma pausa longa custa o cache, não uma mudança de código. Não há camadas no nível do harness para proteger o contexto do sistema, então a taxa de acerto depende quase inteiramente do formato da sessão: quanta parte do prefixo permanece idêntica byte a byte entre turnos e quão curtos são os intervalos.
+
+O Codex também depende das outras restrições do provedor. A OpenAI coloca em cache o estado de máquinas individuais, e tráfego acima de cerca de 15 requisições por minuto pode transbordar para outra máquina. Uma requisição só pode reutilizar um prefixo em cache se cair em uma máquina que guarda uma entrada correspondente e não expirada. Então, em alta concorrência, a taxa de acerto do cache não é só sobre um prefixo estável. É também sobre roteamento. A OpenAI expõe uma prompt cache key para ajudar requisições com o mesmo prefixo a chegar à mesma máquina, mas ela não fixa nem garante o acerto de leitura. Esse é o teto prático de exatamente quanto um agente pode controlar a própria taxa de acerto.
+
+## O pi compacta o prefixo
+
+O pi lida com o problema de sessão longa com compactação. A auto-compactação dispara quando o contexto estimado excede a janela menos uma reserva. A reserva padrão é de 16.384 tokens, e a janela keep-recent padrão é de 20.000 tokens, ambos configuráveis nas configurações.
+
+<BlockRows
+  stacked
+  title="pi: compactação"
+  description="Quatro turnos no pi. Os turnos 2 e 3 reutilizam o prefixo conforme o histórico é anexado. No turno 4, a compactação reconstrói o prefixo como sistema, resumo e mensagens mantidas."
+  rows={[
+    { label: "Turno 1", note: "O cache é gerenciado pelo provedor.", blocks: [{ text: "sistema", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Turno 2", note: "O histórico anexado reutiliza o prefixo.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Turno 3", note: "O contexto cresce em direção ao limite da janela.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "resposta 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
+    { label: "Turno 4: /compact", note: "O prefixo é reconstruído a partir do resumo e das mensagens mantidas. As escritas de cache ficam desligadas na chamada de compactação.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "resumo", mark: "amber" }, { text: "msgs mantidas", mark: "amber" }] },
+  ]}
+  legend={[
+    { label: "Lido do cache", mark: "lilac" },
+    { label: "Novo", mark: "amber" },
+    { label: "Computado novamente", mark: "rose" },
+  ]}
+/>
+
+Ele caminha de trás para frente a partir da mensagem mais nova até alcançar o limite keep-recent, coleta as mensagens mais antigas e gera um resumo estruturado. Em seguida, reconstrói o contexto para a próxima requisição como sistema mais resumo mais as mensagens mantidas a partir do limite em diante. A chamada de compactação em si é um prompt de uso único, improvável de ser reutilizado, então, onde o provedor suporta, o pi desliga as escritas de cache nessa chamada.
+
+A compactação é um tradeoff deliberado: ela produz um prefixo muito mais curto, então as requisições seguintes são cobradas por menos tokens de entrada, mas esse prefixo mais curto não compartilha um limite com o antigo, então o cache da conversa recomeça. O prompt do sistema e qualquer contexto de projeto inalterado ainda podem ter acerto de cache.
+
+## O opencode v2 aquece e compacta
+
+O opencode v2 combina as duas ideias. O aquecimento de sessão envia requisições keep-alive periódicas ao modelo que preservam o cache de prompt do lado do provedor enquanto você pausa. Ele vem desativado por padrão. Quando ativado, envia uma requisição de aquecimento após quatro minutos ocioso, repete enquanto a sessão segue ociosa e para 30 minutos depois da última requisição que não seja de aquecimento.
+
+<BlockRows
+  stacked
+  title="opencode v2: aquecimento e compactação"
+  description="Quatro turnos no opencode v2. O turno 2 reutiliza o prefixo. No turno 3, após quatro minutos ocioso, uma requisição de aquecimento mantém o cache do provedor vivo. No turno 4, a auto-compactação reconstrói a requisição a partir de um checkpoint."
+  rows={[
+    { label: "Turno 1", note: "O cache é gerenciado pelo provedor.", blocks: [{ text: "sistema", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
+    { label: "Turno 2", note: "O histórico anexado reutiliza o prefixo.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
+    { label: "Turno 3: ocioso por 4 minutos", note: "Uma requisição de aquecimento mantém o cache do provedor vivo. A resposta é descartada.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "aquecimento", mark: "amber" }] },
+    { label: "Turno 4: auto-compactação", note: "As requisições são reconstruídas a partir do checkpoint mais recente. O prefixo recomeça ali.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "checkpoint", mark: "amber" }, { text: "msgs recentes", mark: "amber" }] },
+  ]}
+  legend={[
+    { label: "Lido do cache", mark: "lilac" },
+    { label: "Novo", mark: "amber" },
+    { label: "Computado novamente", mark: "rose" },
+  ]}
+/>
+
+A requisição de aquecimento é um no-op: o modelo é instruído a não fazer trabalho e a responder com OK. Ela custa uma requisição real ao provedor, então tem um custo e conta contra os limites de taxa. O único trabalho dela é manter uma entrada de cache de vida curta viva através de uma pausa.
+
+Quando o contexto realmente enche, a auto-compactação substitui uma parte mais antiga da sessão por um checkpoint. O checkpoint guarda um resumo estruturado mais uma cauda serializada do contexto recente. Ele dispara quando o tamanho estimado da requisição excede o limite de contexto menos o maior entre os tokens de saída solicitados ou um buffer. A v2 estima serializando a requisição em JSON e assumindo quatro caracteres por token, depois reconstrói a requisição a partir do checkpoint mais recente mais as mensagens depois dele e repete o passo. A compactação é lossy, mas não apaga as mensagens duráveis anteriores da sessão.
+
+## O harness conquista a taxa de acerto
+
+O provedor executa o cache. O harness decide quão estável seu prefixo permanece e, portanto, com que frequência suas requisições realmente o acertam. O Claude Code documenta a lista de invalidações, o Codex deixa isso para o provedor, e o pi e o opencode v2 reconstruem um prefixo mais curto na compactação para manter a conta de entrada baixa.
+
+Então, quando um turno está lento, verifique a taxa de acerto do cache antes de culpar o modelo. Um turno lento geralmente é um erro de cache que você causou: uma troca de modelo, uma edição em uma camada que raramente muda, ou um intervalo longo o bastante para deixar o TTL expirar. A correção é manter o prefixo estável, não esperar por um modelo mais rápido.
+
+---
+
+Eu faço esse trabalho para equipes como uma auditoria de preço fixo de custo e velocidade de LLM.\
+Detalhes: [auditoria de custo e velocidade de LLM](https://kamran.sh/audit?utm_source=saybackend&utm_medium=post&utm_campaign=audit).

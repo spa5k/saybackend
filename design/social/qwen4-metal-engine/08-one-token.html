@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>08-one-token</title>
+<link rel="stylesheet" href="social.css" />
+<body class="wide h675">
+<svg width="0" height="0" style="position: absolute"><defs>
+  <filter id="marker" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.15" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="rule" x="-2%" y="-2%" width="104%" height="104%">
+    <feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="5" result="w" />
+    <feDisplacementMap in="SourceGraphic" in2="w" scale="1.6" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="pline" x="-3%" y="-10%" width="106%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="2" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.1" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="6" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <pattern id="plus" width="44" height="44" patternUnits="userSpaceOnUse">
+    <path d="M22 18v8M18 22h8" stroke="#141413" stroke-opacity=".13" fill="none" />
+  </pattern>
+  <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M1 1L9 5L1 9" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round" />
+  </marker>
+</defs></svg>
+<svg class="paper" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="url(#plus)" /></svg>
+<div class="brand"><svg viewBox="2 2 44 44"><path fill="#141413" d="M6 6 43 3 42.78 11.66 18.24 13.38 18.66 19.36 42.62 17.69 42 42 5 45 5.22 36.34 29.76 34.62 29.34 28.64 5.38 30.31Z" /></svg>SayBackend</div>
+<h1><b>One token through Qwen4-35B-A3B,</b> as the engine runs it</h1>
+<svg class="art" viewBox="0 0 1056 310"><text x="34" y="89" text-anchor="middle" style="font-size: 18px">token</text><text x="34" y="111" text-anchor="middle" class="dim" style="font-size: 15px">in</text><path class="pen" d="M66 93H104" marker-end="url(#pa)" /><rect class="m" x="112" y="58" width="106" height="70" fill="#abd3a6" /><rect x="112" y="58" width="106" height="70" fill="none" stroke="#141413" stroke-width="1.8" /><text x="165" y="89" text-anchor="middle" class="strong" style="font-size: 18px">DeltaNet</text><text x="165" y="111" text-anchor="middle" style="font-size: 14px">running state</text><rect class="m" x="248" y="58" width="106" height="70" fill="#abd3a6" /><rect x="248" y="58" width="106" height="70" fill="none" stroke="#141413" stroke-width="1.8" /><text x="301" y="89" text-anchor="middle" class="strong" style="font-size: 18px">DeltaNet</text><text x="301" y="111" text-anchor="middle" style="font-size: 14px">running state</text><rect class="m" x="384" y="58" width="106" height="70" fill="#abd3a6" /><rect x="384" y="58" width="106" height="70" fill="none" stroke="#141413" stroke-width="1.8" /><text x="437" y="89" text-anchor="middle" class="strong" style="font-size: 18px">DeltaNet</text><text x="437" y="111" text-anchor="middle" style="font-size: 14px">running state</text><path class="pen" d="M221 93H244" marker-end="url(#pa)" /><path class="pen" d="M357 93H380" marker-end="url(#pa)" /><path class="pen" d="M493 93H516" marker-end="url(#pa)" /><rect class="m" x="520" y="58" width="182" height="70" fill="#93b2f2" /><rect x="520" y="58" width="182" height="70" fill="none" stroke="#141413" stroke-width="1.8" /><text x="611" y="89" text-anchor="middle" class="strong" style="font-size: 18px">sparse attention</text><text x="611" y="111" text-anchor="middle" style="font-size: 14px">2,048 keys of history</text><path class="pen" d="M106 44V32H708V44" /><text x="352" y="22" class="hand" text-anchor="start" transform="rotate(-1 352 22)">ten times: 40 layers</text><path class="pen" d="M706 93H760" marker-end="url(#pa)" /><rect class="m" x="766" y="58" width="150" height="70" fill="#c8c4b2" /><rect x="766" y="58" width="150" height="70" fill="none" stroke="#141413" stroke-width="1.8" /><text x="841" y="89" text-anchor="middle" class="strong" style="font-size: 18px">vocabulary</text><text x="841" y="111" text-anchor="middle" style="font-size: 14px">248k logits</text><path class="pen" d="M920 93H962" marker-end="url(#pa)" /><text x="1010" y="89" text-anchor="middle" style="font-size: 18px">next</text><text x="1010" y="111" text-anchor="middle" style="font-size: 18px">token</text><path class="thin" d="M165 132V152M301 132V152M437 132V152M611 132V152" /><rect class="m" x="112" y="158" width="590" height="40" fill="#f1cd80" /><text x="407" y="184" text-anchor="middle" style="font-size: 16px">after every layer: 8 of 256 expert networks, picked for this token</text><text x="20" y="244" text-anchor="start" class="num" style="font-size: 34px">≈ 630</text><text x="20" y="270" text-anchor="start" class="dim">GPU dispatches per token,</text><text x="20" y="292" text-anchor="start" class="dim">in one command buffer</text><text x="372" y="244" text-anchor="start" class="num" style="font-size: 34px">20 GB</text><text x="372" y="270" text-anchor="start" class="dim">of weights, mapped from disk</text><text x="372" y="292" text-anchor="start" class="dim">and never copied</text><text x="724" y="244" text-anchor="start" class="num" style="font-size: 34px">3 B of 35 B</text><text x="724" y="270" text-anchor="start" class="dim">parameters touched</text><text x="724" y="292" text-anchor="start" class="dim">per token</text></svg>
+<div class="topic"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" fill="#93b2f2" filter="url(#marker)" /></svg>AI</div>
+<div class="sign">— Kamran</div>
+</body>

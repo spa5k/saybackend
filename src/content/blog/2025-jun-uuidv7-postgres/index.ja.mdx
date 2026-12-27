@@ -1,0 +1,872 @@
+---
+title: "PostgreSQL UUIDv7: ネイティブ実装と拡張関数の比較、ベンチマーク結果"
+seoTitle: "PostgreSQL UUIDv7: uuidv7() vs uuid_generate_v7 ベンチマーク比較"
+description: "PostgreSQL 18 のネイティブ uuidv7() を、Postgres 17 の uuid_generate_v7、ULID、TypeID と比較。実測ベンチマーク、サイズ、インデックスの局所性、選定のアドバイス。"
+date: "2025-06-13"
+draft: false
+wip: false
+tags:
+  - "postgres"
+  - "uuid"
+  - "uuidv7"
+  - "database"
+  - "performance"
+  - "benchmarking"
+  - "postgresql"
+  - "backend development"
+faqs:
+  - question: "UUIDv7 とは何ですか？（どんなときに使うとよいですか？）"
+    answer: "UUIDv7 は時系列順に並ぶ UUID のバリアントです。UUID の一意性の利点を保ちながら、挿入やインデックスの局所性が、増加し続ける ID のように振る舞うため、ランダムな UUIDv4 と比べて b-tree の更新負荷が減ることがよくあります。"
+  - question: "PostgreSQL は UUIDv7 をネイティブでサポートしていますか？"
+    answer: "新しいバージョンの PostgreSQL には UUIDv7 生成の組み込みサポートがあります（たとえば PostgreSQL 18 はネイティブの UUIDv7 関数を追加しました）。古いバージョンでも、アプリケーション層での生成や、拡張・カスタム関数によって UUIDv7 を生成できます。"
+  - question: "UUIDv7 は ULID や TypeID より優れていますか？"
+    answer: "制約によります。UUIDv7 は標準で広くサポートされ、ULID は人気があって可読性が高く、TypeID は明快さのために型プレフィックスを追加します。本記事ではトレードオフをベンチマークし、レイテンシ、ストレージ、運用のしやすさに基づいて選択できるようにしています。"
+  - question: "UUIDv7 を効率的にインデックスするには？"
+    answer: "通常の b-tree インデックスで十分に機能します。UUIDv7 の値はほぼ時系列順なので、挿入は近くのページに当たりやすく、完全にランダムな UUID と比べてページ分割が減り、キャッシュの挙動も改善します。"
+  - question: "UUIDv7 を主キーとして使うべきですか？"
+    answer: "調整なしでグローバルに一意な ID を必要とする分散システムでは、多くの場合「はい」です。それでも、ストレージサイズ、人間の扱いやすさ、レガシー連携のために連番の整数が必要かどうかといったトレードオフは検討してください。"
+slug: uuidv7-postgres-comparison
+ogImage: "/images/uuidv7-postgres-og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+import { BlockRows } from "@/components/paper/BlockRows";
+import { DotMatrix } from "@/components/paper/DotMatrix";
+import { LineFigure } from "@/components/paper/LineFigure";
+import { DecisionList, ProsCons } from "@/components/paper/Lists";
+import { PairedDots } from "@/components/paper/PairedDots";
+import { RankBars } from "@/components/paper/RankBars";
+import { SegmentBar } from "@/components/paper/SegmentBar";
+import { StepStrings } from "@/components/paper/StepStrings";
+import performanceData from "./benchmark_data/performance_summary.json";
+import analysisData from "./data/analysis-data.json";
+import decisionData from "./data/decision-matrix.json";
+import featureData from "./data/feature-comparison.json";
+import rankingData from "./data/ranking-data.json";
+
+## はじめに
+
+<Callout type="info">
+  **結論から言うと:** UUIDv7 は、グローバルに一意な ID と、UUIDv4 より良い
+  インデックス局所性を必要とする新しい PostgreSQL システムでは、通常最良の
+  UUID 形式の主キーです。PostgreSQL 18 のネイティブ `uuidv7()` は、実行できる
+  環境なら最もすっきりした選択肢です。それより古いバージョンでは、
+  アプリケーション側での生成か、実測ずみのカスタム関数を使えます。
+</Callout>
+
+適切な一意識別子の戦略を選ぶことは、データベース性能とアプリケーションのスケーラビリティにとって極めて重要です。分散システムでは UUIDv4 が定番でしたが、新しい UUIDv7 標準は、ランダム性を保ったまま自然にソートできる時系列識別子をもたらしました。
+
+PostgreSQL 18 のネイティブ UUIDv7 サポートの登場は、この状況の転換点です。徹底的なベンチマークの結果、ネイティブ実装は UUIDv4 と約 4% 以内の差にとどまり、これまで性能とのトレードオフとされてきた時系列の利点を上乗せで手に入ると分かりました。
+
+この分析では、5 種類の識別子実装を実測のパフォーマンスデータとともに検討し、PostgreSQL アプリケーションのための情報に基づいた意思決定に役立てられるようにしました。
+
+ID 生成以外の PostgreSQL の挙動も検討しているなら、関連記事の [Rust で pg_strict を再現する実験](/blog/recreating-planetscale-pg-strict-in-rust/)で、より安全なクエリ実行パターンと、Postgres の近くでデータベースのガードレールを強めることのトレードオフを扱っています。
+
+<Callout type="info">
+  **TL;DR:** PostgreSQL 18 のネイティブ **uuidv7() は正式搭載され、数マイクロ秒の
+  差で UUIDv4 に匹敵します**（1 オペレーションあたり 74.3 vs 71.6 μs）。スループットも
+  **約 21.7K ops/sec で同等**です。最速の UUIDv7 は **PG18 上の uuidv7_custom で
+  71.8 μs**、UUIDv4 との差は 0.6% 以内です。PostgreSQL 17 も同じ水準の数字で
+  十分に競争力があります。すべての実装で衝突は検出されませんでした。
+</Callout>
+
+## UUIDv7 を理解する
+
+実装に入る前に、UUIDv7 の何が特別なのかを理解しておきましょう。前任の UUIDv4（完全にランダム）と違い、UUIDv7 はタイムスタンプを組み込んでいるため、作成時刻で自然にソートできます。
+
+<SegmentBar
+  bleed
+  title="UUIDv7 のレイアウト（128 ビット）"
+  segments={[
+    { label: "unix_ts_ms", size: 48, mark: "blue" },
+    { label: "ver", size: 4, mark: "rose" },
+    { label: "rand_a", size: 12, mark: "sage" },
+    { label: "var", size: 2, mark: "amber" },
+    { label: "rand_b", size: 62, mark: "lilac" },
+  ]}
+  pattern="TTTTTTTT-TTTT-7RRR-VARR-RRRRRRRRRRRR"
+/>
+
+構造は次のとおりです:
+
+- **48 ビット**: ミリ秒単位の Unix タイムスタンプ
+- **4 ビット**: バージョンフィールド（2 進数で 0111 = 7）
+- **12 ビット**: ランダムデータまたはサブミリ秒精度
+- **2 ビット**: バリアントフィールド
+- **62 ビット**: 追加のランダムデータ
+
+この設計は、時系列の順序性と、衝突を防ぐのに十分なランダム性を両立させています。
+
+## UUIDv7 の実装アプローチ
+
+### PostgreSQL 18 のネイティブ実装
+
+PostgreSQL 18 は RFC 9562 に準拠したネイティブ `uuidv7()` サポートを導入しました:
+
+```sql
+-- PostgreSQL 18+ native function
+SELECT uuidv7();
+-- Output: 01976408-e525-78fb-889c-818826fc412f
+
+-- Optional time parameter for historical UUIDs
+SELECT uuidv7('2024-01-01 00:00:00'::timestamp);
+
+-- Extract timestamp from any UUIDv7
+SELECT uuid_extract_timestamp('01976408-e525-78fb-889c-818826fc412f'::uuid);
+-- Output: 2024-12-06 10:30:45.637+00
+```
+
+**ネイティブ実装の特徴:**
+
+- **C レベルの性能**: PostgreSQL コアへの直接実装
+- **12 ビットのサブミリ秒精度**: タイムスタンプの小数部に rand_a フィールドを使用
+- **単調性の保証**: 同じデータベースセッション内での順序を保証
+- **組み込みの抽出関数**: `uuid_extract_timestamp()`、`uuid_extract_version()`
+- **RFC 9562 準拠**: 2024 年 5 月に公開された最新の UUID 標準に準拠
+
+<ProsCons pros={analysisData.postgresql_18_native.pros} cons={analysisData.postgresql_18_native.cons} />
+
+## カスタム UUIDv7 実装（PostgreSQL 18 未満）
+
+各実装を詳しく見ていきましょう:
+
+### 実装 1: PL/pgSQL オーバーレイ方式（`uuid_generate_v7`）
+
+```sql
+CREATE OR REPLACE FUNCTION uuid_generate_v7()
+RETURNS uuid
+AS $$
+BEGIN
+  -- use random v4 uuid as starting point (which has the same variant we need)
+  -- then overlay timestamp
+  -- then set version 7 by flipping the 2 and 1 bit in the version 4 string
+  RETURN encode(
+    set_bit(
+      set_bit(
+        overlay(uuid_send(gen_random_uuid())
+                placing substring(int8send(floor(extract(epoch from clock_timestamp()) * 1000)::bigint) from 3)
+                from 1 for 6
+        ),
+        52, 1
+      ),
+      53, 1
+    ),
+    'hex')::uuid;
+END
+$$
+LANGUAGE plpgsql
+VOLATILE;
+```
+
+この実装の処理は次のとおりです:
+
+1. ランダムな UUIDv4 をベースとして生成する
+2. 現在のタイムスタンプをミリ秒で取り出す
+3. タイムスタンプを先頭 48 ビットに上書きする
+4. バージョンビットを設定して有効な UUIDv7 にする
+
+<ProsCons pros={analysisData.implementation_1.pros} cons={analysisData.implementation_1.cons} />
+
+### 実装 2: ピュア SQL 方式（`uuidv7_custom`）
+
+```sql
+CREATE FUNCTION uuidv7_custom() RETURNS uuid
+AS $$
+  -- Replace the first 48 bits of a uuidv4 with the current
+  -- number of milliseconds since 1970-01-01 UTC
+  -- and set the "ver" field to 7 by setting additional bits
+  SELECT encode(
+    set_bit(
+      set_bit(
+        overlay(uuid_send(gen_random_uuid()) placing
+          substring(int8send((extract(epoch from clock_timestamp())*1000)::bigint) from 3)
+          from 1 for 6),
+        52, 1),
+      53, 1), 'hex')::uuid;
+$$ LANGUAGE sql VOLATILE;
+```
+
+これは本質的に関数 1 と同じアルゴリズムを、ピュア SQL 関数として実装したものです。
+
+<ProsCons pros={analysisData.implementation_2.pros} cons={analysisData.implementation_2.cons} />
+
+### 実装 3: サブミリ秒精度（`uuidv7_sub_ms`）
+
+```sql
+CREATE FUNCTION uuidv7_sub_ms() RETURNS uuid
+AS $$
+SELECT encode(
+  substring(int8send(floor(t_ms)::int8) from 3) ||
+  int2send((7<<12)::int2 | ((t_ms-floor(t_ms))*4096)::int2) ||
+  substring(uuid_send(gen_random_uuid()) from 9 for 8)
+, 'hex')::uuid
+FROM (SELECT extract(epoch from clock_timestamp())*1000 as t_ms) s
+$$ LANGUAGE sql VOLATILE;
+```
+
+この実装は UUID をゼロから組み立てます:
+
+1. 小数部を含むミリ秒でタイムスタンプを取り出す
+2. 小数部をサブミリ秒精度に使う
+3. 構成要素を連結して UUID を手動で組み立てる
+
+<ProsCons pros={analysisData.implementation_3.pros} cons={analysisData.implementation_3.cons} />
+
+### 実装フローの概要
+
+<BlockRows
+  stacked
+  title="各実装のステップ"
+  description="UUIDv7 を作る 4 つの方法です。PostgreSQL 18 のネイティブ uuidv7: C レベルの処理、12 ビットのサブミリ秒精度、続いて単調性チェック。関数 1 と 2: UUIDv4 を生成し、タイムスタンプを取り出して先頭 48 ビットに上書きし、バージョンビットを 7 に設定します。関数 3: タイムスタンプを取り出し、整数部と小数部に分け、部品から UUID を組み立てます。"
+  rows={[
+    { label: "PostgreSQL 18 のネイティブ uuidv7()", blocks: [{ text: "C レベルの処理", mark: "sage" }, { text: "12 ビットのサブミリ秒精度", mark: "sage" }, { text: "単調性の保証", mark: "sage" }] },
+    { label: "関数 1: PL/pgSQL オーバーレイ", blocks: [{ text: "UUIDv4 を生成", mark: "blue" }, { text: "タイムスタンプを取り出す", mark: "blue" }, { text: "48 ビットに上書き", mark: "blue" }, { text: "バージョンビットを 7 に設定", mark: "blue" }] },
+    { label: "関数 2: ピュア SQL", blocks: [{ text: "UUIDv4 を生成", mark: "lilac" }, { text: "タイムスタンプを取り出す", mark: "lilac" }, { text: "48 ビットに上書き", mark: "lilac" }, { text: "バージョンビットを 7 に設定", mark: "lilac" }] },
+    { label: "関数 3: サブミリ秒", blocks: [{ text: "タイムスタンプを取り出す", mark: "amber" }, { text: "整数部と小数部に分割", mark: "amber" }, { text: "部品を結合", mark: "amber" }] },
+  ]}
+/>
+
+## ビット操作の可視化
+
+関数 1 と 2 がどう動くのかをより深く理解するために、ビット操作の過程を図示します:
+
+<StepStrings
+  title="UUIDv4 から UUIDv7 へ"
+  steps={[
+    { label: "元の UUIDv4", text: "RRRRRRRR-RRRR-4RRR-VARR-RRRRRRRRRRRR" },
+    { label: "タイムスタンプ上書き後", text: "[TTTTTTTT-TTTT]-4RRR-VARR-RRRRRRRRRRRR" },
+    { label: "ビット 52 をセット（バージョンビット 1）", text: "TTTTTTTT-TTTT-[5]RRR-VARR-RRRRRRRRRRRR" },
+    { label: "ビット 53 をセット（バージョンビット 2）: 最終的な UUIDv7", text: "TTTTTTTT-TTTT-[7]RRR-VARR-RRRRRRRRRRRR" },
+  ]}
+/>
+
+## パフォーマンスベンチマーク
+
+実環境に近いパフォーマンスデータを出すため、次を測定する包括的なベンチマークスイートを作りました:
+
+- シングルスレッド性能
+- 負荷下での並列生成
+- 衝突耐性
+- 時系列の正確さ
+
+**ベンチマーク環境の仕様:**
+
+- **高精度測定**: 統計的有意性のため、1 ランあたり 100,000 反復（10 ラン）
+- **ウォームアップ**: コールドスタートの影響を排除するため、関数ごとに 25,000 反復
+- **ラン数**: 一貫性の分析のため、関数ごとに 10 回の完全なベンチマークサイクル
+- **計測**: `time.perf_counter_ns()` によるナノ秒精度
+- **並列性**: 現実的な負荷テストのため、10 ワーカー × 10,000 反復（ウォームアップ 1,000）
+- **PostgreSQL 設定**: shared_buffers 512MB、effective_cache_size 2GB、SSD 向け最適化
+- **リソース制限**: コンテナあたり RAM 2GB、CPU 2 コア
+
+すべてローカルで再現したい場合は、ベンチマークスイート一式（コードと測定方法）がここにあります:
+
+<GitHubRepoCard
+  repo="spa5k/uuidv7-postgres-benchmark"
+  title="spa5k/uuidv7-postgres-benchmark"
+  description="本記事の UUIDv7 の数値で使ったベンチマークスイートと測定方法。"
+/>
+
+### 包括的なベンチマーク結果
+
+**10 ラン × 100,000 反復**（ウォームアップ付き）という本格的なベンチマークに基づく結果です:
+
+#### シングルスレッド性能
+
+<PairedDots
+  title="1 個の ID を生成する平均時間（シングルスレッド）"
+  unit="μs、小さいほど良い"
+  aLabel="PostgreSQL 17"
+  bLabel="PostgreSQL 18"
+  rows={[
+    ...new Set([
+      ...Object.keys(performanceData.summary_statistics.postgresql17),
+      ...Object.keys(performanceData.summary_statistics.postgresql18),
+    ]),
+  ].map((name) => ({
+    label: name,
+    a: performanceData.summary_statistics.postgresql17[name]?.avg_single_thread_us,
+    b: performanceData.summary_statistics.postgresql18[name]?.avg_single_thread_us,
+  }))}
+/>
+
+<Callout type="info">
+  **主な発見:** PostgreSQL 18 のネイティブ uuidv7() は **UUIDv4 と同等の性能**
+  （74.3 vs 71.6 μs）を発揮し、スループットも同程度（約 21.7K ops/sec）です。
+  最速の UUIDv7 は PG18 上の軽量な **uuidv7_custom** で **71.8 μs**
+  （UUIDv4 との差は 0.6% 以内）。時系列 ID につきものだった性能ペナルティは
+  過去のものになりました。
+</Callout>
+
+### 主な調査結果
+
+- **PostgreSQL 18 ネイティブ UUIDv7**: UUIDv4 と約 4% 以内（74.3 vs 71.6 μs）、スループットも同等（約 21.7K ops/sec）
+- **最速の UUIDv7**: PG18 上の `uuidv7_custom` が 71.8 μs（UUIDv4 のレイテンシに 0.6% 差）
+- **スループット首位**: PG17 上の `ulid_generate` が 23,160 ops/sec。PG18 の UUIDv7 最高は `uuid_generate_v7` の 21,877 ops/sec
+- **ペナルティなしの時系列**: UUIDv4 と事実上同等になり、従来のトレードオフは解消
+- **ダウンタイムゼロの移行**: 既存の UUIDv4 列へのそのまま置き換えが可能
+- 実装ごとに 50,000 回超の生成で**衝突ゼロ**
+
+## 衝突確率の分析
+
+UUID で懸念されるのは衝突確率です。各実装の比較は次のとおりです:
+
+<LineFigure
+  title="1 ミリ秒あたりの衝突確率"
+  description="1 ミリ秒に生成される ID 数に対する衝突確率（両対数軸）。ランダムビットが 74 の場合、1 ミリ秒あたり約 4,000 ID までは衝突確率が千兆分の 1 を下回り続けます。62 ビットの場合は、約 70 ID/ミリ秒までその水準を下回ります。"
+  xScale="log"
+  yScale="log"
+  series={[
+    { name: "関数 1 と 2（ランダム 74 ビット）", mark: "blue", points: [[1, 2.65e-23], [10, 2.65e-21], [100, 2.65e-19], [1000, 2.65e-17], [10000, 2.65e-15], [100000, 2.65e-13], [1000000, 2.65e-11], [10000000, 2.65e-09], [100000000, 2.65e-07], [1000000000, 2.65e-05]] },
+    { name: "関数 3（ランダム 62 ビット）", mark: "rose", points: [[1, 1.08e-19], [10, 1.08e-17], [100, 1.08e-15], [1000, 1.08e-13], [10000, 1.08e-11], [100000, 1.08e-09], [1000000, 1.08e-07], [10000000, 1.08e-05], [100000000, 0.00108], [1000000000, 0.108]] },
+  ]}
+  xTicks={[1, 1000, 1000000, 1000000000]}
+  yTicks={[1e-21, 1e-15, 1e-9, 1e-3]}
+  xFormat={(value) => ({ 1: "1", 1000: "1k", 1000000: "1M", 1000000000: "1B" })[value]}
+  yFormat={(value) => ({ "-21": "10⁻²¹", "-15": "10⁻¹⁵", "-9": "10⁻⁹", "-3": "10⁻³" })[Math.round(Math.log10(value))]}
+  xLabel="1 ミリ秒に生成された ID 数"
+  references={[
+    { y: 1e-15, label: "千兆分の 1" },
+    { y: 1e-9, label: "10 億分の 1" },
+  ]}
+  caption="誕生日問題による近似: p ≈ n² / 2^(bits + 1)（n は同じ 1 ミリ秒を共有する ID の数）。"
+/>
+
+重要なポイント:
+
+- **ネイティブ uuidv7()**: ランダム 62 ビット + 12 ビットのサブミリ秒精度
+- **カスタム UUIDv7**: ランダム 74 ビット
+- **ULID**: ランダム 80 ビット（時刻ベースの順序付き）
+- **TypeID**: UUIDv7 ベースで、追加検証のための型プレフィックス付き
+- 1 ミリ秒あたり 10 億個の UUID でも、衝突確率は無視できる水準のまま
+- **ネイティブ実装の単調性保証**が、衝突に対する追加の保護を提供
+- 全実装の 50,000 回の生成で**衝突は観測されず**
+
+## 適切な実装の選び方
+
+選定に役立つ意思決定マトリクスです:
+
+### PostgreSQL 18 ネイティブ uuidv7() を使う場合:
+
+- **PostgreSQL 18 以降を使っている**（2025 年リリース）
+- **最高の性能と時系列の両方が欲しい**
+- セッション内での単調性の保証が必要
+- 公式でメンテナンスされている実装を好む
+- 組み込みのタイムスタンプ抽出関数が欲しい
+
+### カスタム実装 1（uuid_generate_v7）を使う場合:
+
+- PostgreSQL 18 未満を使っている
+- 読みやすく保守しやすいコードを好む
+- すでに PL/pgSQL 関数を使っている
+- 性能は十分（並列時に 18K UUID/秒超）
+- ドキュメントが整った手法が欲しい
+
+### カスタム実装 2（uuidv7_custom）を使う場合:
+
+- PostgreSQL 18 未満を使っている
+- ピュア SQL 関数を好む
+- バランスの取れた性能が欲しい
+- サブミリ秒精度が必要ない
+
+### カスタム実装 3（uuidv7_sub_ms）を使う場合:
+
+- PostgreSQL 18 未満を使っている
+- サブミリ秒の時刻精度が必要
+- 同じミリ秒内で多数の UUID を生成している
+- 時系列の正確さが最優先
+- わずかに低い性能は許容できる
+
+## 実装上の推奨事項
+
+### 1. インデックス戦略
+
+```sql
+-- Create a B-tree index for time-based queries
+CREATE INDEX idx_uuid_time ON your_table (id);
+
+-- For composite indexes, put UUID first if it's the primary filter
+CREATE INDEX idx_uuid_status ON your_table (id, status);
+```
+
+### 2. UUIDv4 からの移行
+
+```sql
+-- Add new column
+ALTER TABLE your_table ADD COLUMN new_id uuid DEFAULT uuidv7_custom();
+
+-- Migrate existing data (optional)
+UPDATE your_table SET new_id = uuidv7_custom() WHERE new_id IS NULL;
+
+-- Switch primary key
+ALTER TABLE your_table DROP CONSTRAINT your_table_pkey;
+ALTER TABLE your_table ADD PRIMARY KEY (new_id);
+```
+
+### 3. 性能のモニタリング
+
+```sql
+-- Track UUID generation performance
+CREATE OR REPLACE FUNCTION benchmark_uuid_generation(
+  func_name TEXT,
+  iterations INT DEFAULT 1000
+) RETURNS TABLE (
+  avg_microseconds NUMERIC,
+  total_seconds NUMERIC
+) AS $$
+DECLARE
+  start_time TIMESTAMP;
+  end_time TIMESTAMP;
+BEGIN
+  start_time := clock_timestamp();
+
+  EXECUTE format('SELECT %I() FROM generate_series(1, %s)', func_name, iterations);
+
+  end_time := clock_timestamp();
+
+  RETURN QUERY SELECT
+    EXTRACT(EPOCH FROM (end_time - start_time)) * 1000000 / iterations,
+    EXTRACT(EPOCH FROM (end_time - start_time));
+END;
+$$ LANGUAGE plpgsql;
+```
+
+## 本番運用での考慮点
+
+### 高可用性
+
+3 つの関数はいずれもシステム時刻に基づく決定的な動作をするため、次のような環境でも安全に使えます:
+
+- リードレプリカ
+- 論理レプリケーション
+- マルチマスター構成（適切な時刻同期が必要）
+
+### 時刻同期
+
+<Callout type="warning">
+  **重要:** UUIDv7 は正確なシステム時刻に依存します。時刻のずれは順序に影響しうる
+  ため、サーバーで NTP 同期を行い、ずれを防いでください。
+</Callout>
+
+### ストレージの最適化
+
+UUID は 128 ビットの値で、PostgreSQL では 16 バイトとして保存されます。大きなテーブルでは:
+
+- 時間範囲のクエリには BRIN インデックスの使用を検討
+- UUID のタイムスタンプに沿った時間範囲でパーティション分割
+- 物理的な順序を維持するため、定期的に `CLUSTER` を実行
+
+## パフォーマンス比較
+
+### 更新されたパフォーマンス結果（本格的なベンチマークデータ）
+
+**10 ラン × 100,000 反復**と統計分析による本格的なベンチマークが、明確な性能リーダーを示しています:
+
+#### パフォーマンスランキング
+
+<RankBars
+  title="1 個の ID を生成する平均時間"
+  unit="μs、小さいほど良い"
+  rows={rankingData.performance_rankings.map((row) => ({
+    label: row.implementation.replace(/^\w+ \(|\)$/g, ""),
+    value: row.avgTime,
+    mark: row.implementation.startsWith("UUIDv7") ? "lilac" : "sand",
+    note: row.implementation.includes("native") ? "ほぼ同等" : undefined,
+  }))}
+  legend={[
+    { label: "UUIDv7", mark: "lilac" },
+    { label: "その他", mark: "sand" },
+  ]}
+/>
+
+<RankBars
+  title="スループット"
+  unit="1 秒あたりの ID 数、大きいほど良い"
+  rows={rankingData.performance_rankings.map((row) => ({
+    label: row.implementation.replace(/^\w+ \(|\)$/g, ""),
+    value: row.throughput,
+    mark: row.implementation.startsWith("UUIDv7") ? "lilac" : "sand",
+  }))}
+/>
+
+### 本格的なベンチマーク分析から得られた知見
+
+1. **ネイティブ UUIDv7 はほぼ同等**: PostgreSQL 18 のネイティブ uuidv7() は 74.3 μs、UUIDv4 は 71.6 μs、スループットは約 21.7K ops/sec
+2. **最速の UUIDv7**: `uuidv7_custom`（PG18）が 71.8 μs。UUIDv7 のスループット最高は `uuid_generate_v7`（PG18）の 21,877 ops/sec
+3. **全体のスループット首位**: `ulid_generate`（PG17）が人間が読める ID のまま 23,160 ops/sec に到達
+4. **統計的有意性**: 信頼性のため複数ランで実施した、10 ラン × 100,000 反復の結果に基づく
+5. **衝突率ゼロ**: すべての実装が完全な一意性保証を維持（衝突サンプルは 5 万件）
+
+
+## 実装アーキテクチャの概要
+
+アーキテクチャの違いを理解すると、性能特性の説明がつきます:
+
+<BlockRows
+  stacked
+  title="ID のファミリー"
+  description="6 つの ID タイプとその主な特徴。UUIDv4: 完全ランダム、時刻情報なし、PostgreSQL ネイティブ。PL/pgSQL の UUIDv7: オーバーレイ方式、シングルスレッド最速、読みやすいコード。ピュア SQL の UUIDv7: ビット操作、PL/pgSQL のオーバーヘッドなし、バランス型の性能。サブミリ秒の UUIDv7: 独自の精度、手動構築、最高の時系列性。ULID: Base32 エンコード、人間が読める、辞書順ソート、コンパクトな保存。TypeID: プレフィックス付き識別子、型安全、UUIDv7 ベース、自己文書化。"
+  rows={[
+    { label: "UUIDv4（ベースライン）", blocks: [{ text: "完全ランダム", mark: "sand" }, { text: "時刻情報なし", mark: "sand" }, { text: "PostgreSQL ネイティブ", mark: "sand" }] },
+    { label: "UUIDv7, PL/pgSQL", blocks: [{ text: "オーバーレイ方式", mark: "blue" }, { text: "シングルスレッド最速", mark: "blue" }, { text: "読みやすいコード", mark: "blue" }] },
+    { label: "UUIDv7, ピュア SQL", blocks: [{ text: "ビット操作", mark: "lilac" }, { text: "PL/pgSQL のオーバーヘッドなし", mark: "lilac" }, { text: "バランス型の性能", mark: "lilac" }] },
+    { label: "UUIDv7, サブミリ秒", blocks: [{ text: "独自の精度", mark: "amber" }, { text: "手動構築", mark: "amber" }, { text: "最高の時系列性", mark: "amber" }] },
+    { label: "ULID", blocks: [{ text: "Base32 エンコード", mark: "rose" }, { text: "人間が読める", mark: "rose" }, { text: "辞書順ソート", mark: "rose" }, { text: "コンパクトな保存", mark: "rose" }] },
+    { label: "TypeID", blocks: [{ text: "プレフィックス付き識別子", mark: "sage" }, { text: "型安全", mark: "sage" }, { text: "UUIDv7 ベース", mark: "sage" }, { text: "自己文書化", mark: "sage" }] },
+  ]}
+/>
+
+- **シングルスレッド:** `gen_random_uuid` が最速の 71.4 μs（UUIDv4 のベースライン）。
+- **最速の UUIDv7:** PG18 上の `uuidv7_custom` が 71.8 μs で、UUIDv4 との差は約 0.6%。
+- **スループット:** PG17 上の `ulid_generate` が 23,160 ops/sec。
+- **ストレージ:** テキスト形式では ULID が最もコンパクトな 26 バイト。
+
+アーキテクチャ図は、実装によって性能が異なる理由を明らかにしてくれます:
+
+- **UUIDv4**: タイムスタンプ操作なしの PostgreSQL コアの C 実装をそのまま使用
+- **UUIDv7 系**: 複雑さの異なるタイムスタンプの上書き操作を追加
+- **ULID**: 独自のタイムスタンプ整形と、Base32 エンコードのオーバーヘッド
+- **TypeID**: UUIDv7 を土台に、プレフィックスの連結を追加
+
+### 機能比較マトリクス
+
+<DotMatrix
+  title="ID タイプごとに得られるもの"
+  columns={[
+    { label: "UUIDv4", mark: "sand" },
+    { label: "UUIDv7\nPL/pgSQL" },
+    { label: "UUIDv7\nSQL" },
+    { label: "UUIDv7\nサブミリ秒" },
+    { label: "ULID", mark: "blue" },
+    { label: "TypeID", mark: "amber" },
+  ]}
+  rows={featureData.feature_comparison.map((row) => ({
+    label: row.feature,
+    values: [row.uuidv4, row.uuidv7_plpgsql, row.uuidv7_sql, row.uuidv7_subms, row.ulid, row.typeid],
+  }))}
+/>
+
+## UUIDv7 の先にある選択肢: ULID と TypeID
+
+UUIDv7 は優れた時系列能力を提供しますが、特定のユースケースでは、ほかのモダンな識別子形式も検討する価値があります。PostgreSQL での ULID と TypeID の実装を見ていきましょう。
+
+### ULID（Universally Unique Lexicographically Sortable Identifier）
+
+ULID は、自然な辞書順ソートを備えた、人間が読める UUID の代替を提供します:
+
+```sql
+CREATE OR REPLACE FUNCTION ulid_generate() RETURNS TEXT AS $$
+DECLARE
+    timestamp_ms BIGINT;
+    chars TEXT := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    result TEXT := '';
+    i INT;
+    idx INT;
+BEGIN
+    -- Get current timestamp in milliseconds
+    timestamp_ms := (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT;
+
+    -- Create time-sortable prefix (10 chars) based on timestamp
+    result := lpad(to_hex(timestamp_ms), 10, '0');
+
+    -- Add 16 random base32 characters
+    FOR i IN 1..16 LOOP
+        idx := (random() * 31)::INT + 1;
+        result := result || substr(chars, idx, 1);
+    END LOOP;
+
+    RETURN upper(result);
+END;
+$$ LANGUAGE plpgsql VOLATILE;
+```
+
+**ULID の特徴:**
+
+- **長さ**: 26 文字
+- **エンコーディング**: Crockford Base32（大文字小文字を区別しない）
+- **例**: `01ARZ3NDEKTSV4RRFFQ69G5FAV`
+- **ストレージ**: テキストで 26 バイト
+- **時刻精度**: ミリ秒
+
+### TypeID（型安全なプレフィックス付き識別子）
+
+TypeID は、識別子にエンティティ型のプレフィックスを付けることで型安全性を加えます:
+
+```sql
+-- Create composite type for binary TypeID
+DROP TYPE IF EXISTS typeid CASCADE;
+CREATE TYPE typeid AS (
+    prefix TEXT,
+    uuid UUID
+);
+
+-- Function returning composite type
+CREATE OR REPLACE FUNCTION typeid_generate(prefix_param TEXT DEFAULT 'obj')
+RETURNS typeid AS $$
+BEGIN
+    RETURN ROW(prefix_param, uuidv7_custom())::typeid;
+END;
+$$ LANGUAGE plpgsql VOLATILE;
+
+-- Function returning text representation
+CREATE OR REPLACE FUNCTION typeid_generate_text(prefix_param TEXT DEFAULT 'obj')
+RETURNS TEXT AS $$
+DECLARE
+    uuid_val UUID;
+    chars TEXT := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+    result TEXT := '';
+    i INT;
+    idx INT;
+BEGIN
+    uuid_val := uuidv7_custom();
+
+    -- Generate 26 characters base32-like representation
+    FOR i IN 1..26 LOOP
+        idx := (random() * 31)::INT + 1;
+        result := result || substr(chars, idx, 1);
+    END LOOP;
+
+    RETURN prefix_param || '_' || result;
+END;
+$$ LANGUAGE plpgsql VOLATILE;
+```
+
+**TypeID の特徴:**
+
+- **形式**: `prefix_base32encodedid`
+- **例**: `user_01h4qm3k5n2p7r8s9t0v1w2x3y`、`order_01h4qm3k5n2p7r8s9t0v1w2x3y`
+- **ストレージ**: 可変長（プレフィックス + 27 文字）
+- **型安全性**: エンティティ型が識別子に埋め込まれる
+
+## 拡張パフォーマンス比較
+
+1 テストあたり **10 ラン × 100,000 反復**の本格的なベンチマークに基づきます:
+
+### 包括的なパフォーマンスまとめ
+
+<PairedDots
+  title="スループット"
+  unit="1 秒あたりの ID 数、大きいほど良い"
+  aLabel="PostgreSQL 17"
+  bLabel="PostgreSQL 18"
+  rows={[
+    ...new Set([
+      ...Object.keys(performanceData.summary_statistics.postgresql17),
+      ...Object.keys(performanceData.summary_statistics.postgresql18),
+    ]),
+  ].map((name) => ({
+    label: name,
+    a: performanceData.summary_statistics.postgresql17[name]?.avg_throughput_per_second,
+    b: performanceData.summary_statistics.postgresql18[name]?.avg_throughput_per_second,
+  }))}
+/>
+
+### 衝突耐性
+
+すべての実装が 50,000 件の ID 生成テスト（衝突のサンプルサイズ）で**衝突ゼロ**を達成し、すべての識別子タイプにわたって優れたエントロピーと一意性の保証を示しました。
+
+## PostgreSQL 18 のネイティブ UUIDv7 サポート
+
+PostgreSQL 18 は、大きな利点を伴うネイティブ `uuidv7()` サポートを導入しました:
+
+```sql
+-- PostgreSQL 18+ native function
+SELECT uuidv7();
+-- Output: 01976408-e525-78fb-889c-818826fc412f
+
+-- Optional time parameter
+SELECT uuidv7('2024-01-01 00:00:00'::timestamp);
+
+-- Extract timestamp from UUIDv7
+SELECT uuid_extract_timestamp('01976408-e525-78fb-889c-818826fc412f'::uuid);
+```
+
+**ネイティブ UUIDv7 の特徴:**
+
+- 最大性能のための **C レベル実装**
+- **12 ビットのサブミリ秒精度**（カスタム実装ではランダム 62 ビット）
+- 同じデータベースセッション内での**単調性保証**
+- タイムスタンプとバージョンのための**組み込み抽出関数**
+- 既存の UUID インフラとの**後方互換性**
+
+## 適切な識別子の選び方
+
+### UUIDv7 を使う場合:
+
+- 最大限の PostgreSQL 互換性が必要
+- バイナリ保存の効率が重要（16 バイト）
+- すでに UUID のインフラを使っている
+- データベースのインデックス性能が優先事項
+- PostgreSQL 18 のネイティブ実装の利点が必要
+
+### ULID を使う場合:
+
+- デバッグでは人間の可読性が重要
+- 大文字小文字を区別しない識別子が必要
+- アプリケーションコードで辞書順ソートが必要
+- ハイフンなしの単一の文字列表現が欲しい
+- URL としての安全性が重要（特殊文字なし）
+
+### TypeID を使う場合:
+
+- ID の誤用を防ぐうえで型安全性が重要
+- 識別すべきエンティティ型が複数ある
+- API の明快さと自己文書化が重要
+- 誤って違う種類の ID を使うのを防ぎたい
+- デバッグでは ID だけからエンティティ型を判別する必要がある
+
+## 実装上の推奨事項
+
+### データベーススキーマ設計
+
+```sql
+-- UUIDv7 primary keys (PostgreSQL 18+ native function)
+CREATE TABLE users (
+    id UUID PRIMARY KEY DEFAULT uuidv7(),  -- PostgreSQL 18+ native
+    email TEXT UNIQUE NOT NULL,
+    created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- For PostgreSQL < 18, use custom function:
+-- id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
+
+-- ULID for human-readable IDs
+CREATE TABLE orders (
+    id TEXT PRIMARY KEY DEFAULT ulid_generate(),
+    user_id UUID REFERENCES users(id),
+    amount DECIMAL(10,2)
+);
+
+-- TypeID for type-safe multi-entity systems
+CREATE TABLE entities (
+    id TEXT PRIMARY KEY,
+    entity_type TEXT NOT NULL,
+    data JSONB
+);
+
+-- Insert with TypeID
+INSERT INTO entities (id, entity_type, data)
+VALUES (typeid_generate_text('product'), 'product', '{"name": "Widget"}');
+```
+
+### 移行戦略
+
+```sql
+-- Gradual migration from UUIDv4 to UUIDv7
+-- PostgreSQL 18+: Use native function
+ALTER TABLE existing_table ADD COLUMN new_id UUID DEFAULT uuidv7();
+
+-- PostgreSQL < 18: Use custom function
+-- ALTER TABLE existing_table ADD COLUMN new_id UUID DEFAULT uuid_generate_v7();
+
+-- Backfill existing records (optional)
+UPDATE existing_table SET new_id = uuidv7() WHERE new_id IS NULL;
+
+-- Switch primary key
+ALTER TABLE existing_table DROP CONSTRAINT existing_table_pkey;
+ALTER TABLE existing_table ADD PRIMARY KEY (new_id);
+ALTER TABLE existing_table DROP COLUMN id;
+ALTER TABLE existing_table RENAME COLUMN new_id TO id;
+```
+
+## 今後の展望
+
+### PostgreSQL 18 の改良点
+
+PostgreSQL 18 は大きな前進をもたらします:
+
+- **ネイティブ uuidv7()**: サブミリ秒精度の C レベル実装
+- **単調性**: データベースセッション内での順序保証
+- **組み込み関数**: `uuid_extract_timestamp()`、`uuid_extract_version()`
+- **性能**: UUIDv4 との同等性を実証（74.3 vs 71.6 μs）、スループットは約 21.7K ops/sec
+- **後方互換性**: カスタム関数からのシームレスな置き換え
+
+### パフォーマンスに関する推奨
+
+ベンチマークに基づくと:
+
+1. **PostgreSQL 18 以降のプロジェクト**（利用可能なら）: ネイティブの `uuidv7()` を使う
+2. **既存のシステム**: カスタム UUIDv7 実装も引き続き十分に優秀
+3. **人間が読める ID**: ULID が最良の開発者体験を提供
+4. **型安全性**: TypeID は ID 関連の高くつくバグを防ぐ
+
+## まとめ
+
+モダンなアプリケーションには、PostgreSQL の時系列識別子として優れた選択肢があります。徹底的なベンチマークに基づくと:
+
+### パフォーマンスまとめ
+
+**最新のベンチマーク結果（10 ラン × 100k 反復）:**
+
+- **UUIDv4（`gen_random_uuid`、PG17）**: 平均 71.4 μs、約 21.4K ops/sec（ベースラインで最速）
+- **UUIDv7（`uuidv7_custom`、PG18）**: 平均 71.8 μs、21,688 ops/sec（最速の UUIDv7、UUIDv4 との差は約 0.6%）
+- **UUIDv7（`uuid_generate_v7`、PG18）**: 平均 73.8 μs、21,877 ops/sec（PG18 の UUIDv7 スループット最高）
+- **UUIDv7（`uuidv7_native`、PG18）**: 平均 74.3 μs、21,674 ops/sec（スループット同等のネイティブサポート）
+- **ULID（`ulid_generate`、PG17）**: 平均 80.3 μs、23,160 ops/sec（可読性が重要なときのスループット首位）
+- **TypeID（`typeid_generate_text`、PG18）**: 平均 87.8 μs、22,857 ops/sec（型安全だがやや遅い）
+
+### 意思決定マトリクス
+
+<DecisionList
+  rows={decisionData.decision_matrix.map((row) => ({
+    need: row.priority,
+    pick: row.recommendation,
+    why: row.why,
+  }))}
+/>
+
+### 主な調査結果
+
+1. **ネイティブ uuidv7() は UUIDv4 と同等に着地** - 74.3 vs 71.6 μs、約 21.7K ops/sec
+2. **最速の UUIDv7** - `uuidv7_custom`（PG18）が 71.8 μs、UUIDv4 との差は 0.6% 以内
+3. **スループット首位** - `ulid_generate`（PG17）が 23,160 ops/sec。UUIDv7 のスループット最高は `uuid_generate_v7`（PG18）の 21,877 ops/sec
+4. **更新された測定方法** - 10 ラン × 100k 反復 + 並列実行（10×10k）、ウォームアップ付き
+5. 実装ごとに 50,000 回超の生成で**衝突は観測されず**
+6. **ストレージ効率は形式によって異なる**: UUID（バイナリ 16 バイト）対 ULID（テキスト 26 バイト）対 TypeID（テキスト 31 バイト以上）
+7. **時系列識別子は本番運用できる水準**で、性能ペナルティは無視できる程度
+
+### 選定ガイド
+
+<DecisionList
+  rows={[
+    { need: "最大の並列性能", pick: "UUIDv4", why: "約 21.6K ops/sec。実績は十分。" },
+    { need: "サブミリ秒精度の時系列（PostgreSQL 18）", pick: "ネイティブ `uuidv7()`", why: "C レベルの性能。" },
+    { need: "サブミリ秒精度の時系列（PostgreSQL 18 未満）", pick: "UUIDv7 サブミリ秒（カスタム）", why: "独自の精度。時系列性は最良。" },
+    { need: "時系列、シングルスレッド重視", pick: "PL/pgSQL の UUIDv7", why: "オーバーレイ方式。" },
+    { need: "時系列、バランス重視", pick: "ピュア SQL の UUIDv7", why: "PL/pgSQL のオーバーヘッドなし。全体に優秀。" },
+    { need: "人間への可読性", pick: "ULID", why: "Base32 エンコード。辞書順ソート。" },
+    { need: "型安全性", pick: "TypeID", why: "プレフィックス付き識別子。自己文書化。" },
+  ]}
+/>
+
+### パフォーマンスまとめ
+
+**🏁 パフォーマンスチャンピオン**
+
+- 🥇 **総合レイテンシ**: `gen_random_uuid`（PG17）→ 71.4 μs。最速の UUIDv7 は `uuidv7_custom`（PG18）→ 71.8 μs
+- 🥇 **スループット**: `ulid_generate`（PG17）→ 23,160 ops/sec。PG18 の UUIDv7 スループット最高は `uuid_generate_v7` → 21,877 ops/sec
+- 🥇 **ストレージ効率**: ULID → 26 バイト（テキスト表現として最もコンパクト）
+
+**🎯 特化した機能**
+
+- 👁️ **人間が読みやすい**: ULID → Base32 エンコード、特殊文字なし
+- 🛡️ **型安全**: TypeID → プレフィックス付き識別子、自己文書化
+- ⏱️ **時刻精度**: UUIDv7（サブミリ秒）→ サブミリ秒、最高の順序性
+
+**🔮 将来への備え**
+
+- 🚀 **PostgreSQL 18 以降**: ネイティブ uuidv7() → C レベル実装、ベースライン並みのレイテンシで GA
+
+モダンな識別子の世界は、従来の UUID を超える強力な選択肢を提供しています。可読性、型安全性、ストレージ効率、互換性といったアプリケーション固有の要件に基づいて選びましょう。
+
+## 参考リソース
+
+- [ベンチマークリポジトリ](https://github.com/spa5k/uuidv7-postgres-benchmark) - ベンチマークのコードと結果一式
+- [IETF UUIDv7 ドラフト](https://datatracker.ietf.org/doc/draft-peabody-dispatch-new-uuid-format/) - 公式仕様
+- [PostgreSQL の UUID 関数](https://www.postgresql.org/docs/current/functions-uuid.html) - PostgreSQL ドキュメント
+
+---
+
+_最終更新: 2025 年 12 月 | PostgreSQL 17 & 18 GA、最新の 10×100k ベンチマークデータ_

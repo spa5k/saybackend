@@ -1,0 +1,234 @@
+---
+title: "happymode: macOSのダークモードをスケジュールどおりに保つ小さなメニューバーアプリ"
+seoTitle: "happymode: macOSのダークモードを自動でスケジュール"
+description: "happymodeの舞台裏。日の出/日の入りやカスタム時刻で外観を切り替えるネイティブなmacOSメニューバーアプリです。外部APIは不要。"
+date: "2026-02-28"
+slug: "happymode-macos-appearance-scheduler"
+oldPath: "12-happymode-macos-appearance-scheduler"
+ogImage: "/images/happymode-appearance-og.png"
+tags:
+  - "macos"
+  - "swift"
+  - "swiftui"
+  - "appkit"
+  - "menu-bar"
+  - "dark-mode"
+  - "light-mode"
+  - "sunrise"
+  - "sunset"
+  - "corelocation"
+  - "apple-events"
+  - "applescript"
+  - "automation-permissions"
+  - "login-items"
+  - "service-management"
+  - "developer-tools"
+faqs:
+  - question: "happymodeは何をするアプリですか？"
+    answer: "happymodeは、システムの外観をLightとDarkの間で自動的に切り替えるネイティブなmacOSメニューバーアプリです。現在地の日の出/日の入りに基づくか、カスタムの毎日の時刻に基づいて動作します。"
+  - question: "happymodeは日の出/日の入りを外部APIで取得しますか？"
+    answer: "いいえ。日の出と日の入りは、太陽の計算をデバイス上でローカルに行います。位置情報は座標を取得するためだけに使われます。"
+  - question: "happymodeにAutomation権限が必要なのはなぜですか？"
+    answer: "macOSの外観はApple Events（System Events）経由で切り替えられます。そのため、システムの外観設定を変更できるよう、アプリにAutomation権限を許可する必要があります。"
+  - question: "極夜や白夜ではどうなりますか？"
+    answer: "ある日に日の出や日の入りが存在しない場合、happymodeはその日を終日ダークまたは終日ライトに分類し、それに応じて挙動を切り替えます。UIにも明確な表示がされます。"
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+
+import MenuBarShot from "./menu.png";
+import GeneralShot from "./general-settings.png";
+import ScheduleShot from "./schedule-settings.png";
+import PermissionsShot from "./permissions-settings.png";
+import ArchitectureDiagram from "./happymode-architecture.svg?url";
+
+<GitHubRepoCard
+  repo="happytoolin/happymode"
+  title="happytoolin/happymode"
+  description="Source code, releases, and install docs live on GitHub."
+/>
+
+## macOSの「Auto」（やNightOwl）だけではダメなのか？
+
+試しました。
+
+手元の数台のマシンでは、macOS内蔵の**Auto**外観切り替えがどうも信用できませんでした。切り替わるはずの時に切り替わらなかったり、「動いているように見えて突然動かなくなる」感覚でした。
+
+**NightOwl**も試しました。優れたアプリですが、私の目的に対してはこう感じました:
+
+- （私の構成では）挙動が少し不安定なこと
+- 設定項目が少し多すぎること（「退屈に動いてほしい」問題に対してノブが多すぎる）
+
+そこで、意図的にシンプルなものを作りました:
+
+- グローバルショートカット/ホットキーなし
+- 「正しい時刻に切り替える」以外のオートメーションなし
+- 外部APIなし
+
+## happymodeを作った理由
+
+MacにLightとDarkを自動で切り替えてほしかったし、「ネイティブ」に感じられるものであってほしかったのです。ノブが十几个並んだバックグラウンドデーモンのようなものは求めていませんでした。
+
+個人的な要望リストはかなり小さなものでした:
+
+- **外部サービスなし**（「天気」APIの呼び出しも、トラッキングも、アカウントもない）
+- **予測可能なスケジュール**（太陽ベースか、自分で選んだ正確な時刻）
+- **権限を意識したUX**（macOSはLocation + Automationに厳しい）
+- **メニューバー第一**（速く、静かで、邪魔をしない）
+
+これが**happymode**になりました。**日の出/日の入り**（ローカル計算）か**カスタムの毎日の時刻**で外観を切り替えるメニューバーアプリです。
+
+<Callout type="info">
+  ループは意図的にシンプルです。座標を取得し（または手動指定）、次の切り替え時刻を計算し、時計がその時刻を跨いだら外観を切り替えます。
+</Callout>
+
+## アーキテクチャの概要
+
+<img
+  src={ArchitectureDiagram}
+  alt="アーキテクチャ図: 位置情報 -> 太陽/カスタムスケジュールエンジン -> 外観の適用 -> メニューバー + 設定UI"
+  loading="lazy"
+/>
+
+大まかには:
+
+- **メニューバーUI**（左クリックでポップオーバー + 右クリックでコンテキストメニュー）
+- 専用ペイン付きの**設定ウィンドウ**（一般、スケジュール、位置情報、権限、このAppについて）
+- **ThemeController**が次を担当:
+  - 位置情報を解決する（または手動座標を使う）
+  - 日の出/日の入りまたはカスタム時刻の切り替えを計算する
+  - カウントダウン/「次の切り替え」ラベルを更新する
+  - 外観の変更を適用する
+
+## スケジューリング: API呼び出しなしで日の出/日の入りを使う
+
+太陽ベースのスケジュールは、エッジケースにぶつかるまでは「シンプル」に聞こえます:
+
+- ユーザーが位置情報を拒否する。
+- ユーザーが旅行中（タイムゾーンが変わる）。
+- **極夜**（日の出がない）や**白夜**（日の入りがない）の地域にいる。
+
+happymodeは日の出/日の入りの計算をローカルで行います。
+ある日の日の出や日の入りが存在しない場合は、その日を**always-dark**（終日ダーク）または**always-light**（終日ライト）に分類し、静かに失敗するのではなくUIにそれを表示します。
+
+このロジックの形（簡略化版）:
+
+```swift
+enum SolarDayType {
+  case normal(sunrise: Date, sunset: Date)
+  case alwaysDark
+  case alwaysLight
+}
+```
+
+<Callout type="default" title="Small modeling tip">
+  時間ベースの何かを作るなら、「イベントが存在しない」状態を明示的にモデル化してください。特に奇妙な暦や緯度の状況で、スケジューリングロジックが誠実に保たれます。
+</Callout>
+
+## スケジューリング: カスタム時刻（X時にLight、Y時にDark）
+
+太陽モードは「設定したら忘れる」方式に最適ですが、「毎晩19時にDark」のように固定したいこともあります。
+
+カスタムスケジュールは、毎日の2つの切り替え時刻を軸に構成されます:
+
+- **Light**の時刻
+- **Dark**の時刻
+
+スケジューラは次を検出します:
+
+1. 直近の過去イベント（現在の状態が分かる）
+2. 次に来るイベント（次の切り替えが分かる）
+
+重要なのは、次のようなケースの処理です:
+
+- Lightの時刻がDarkより後（日付を跨ぐ）
+- 両方のイベントが同じ日に起こる
+- ユーザーが誤って同一の時刻を設定する（無効なスケジュール）
+
+## macOSの外観を実際に切り替える（と権限）
+
+macOSでシステムの外観をプログラム的に変更するには**System Events**を経由します。
+つまりhappymodeには**Automation権限**が必要です。
+
+権限がない場合でも、happymodeは問題ないふりをしません。明確な警告を表示し、正しいシステム設定の画面へ誘導します。
+
+仕組みは意図的に退屈です。`dark mode` を切り替えるAppleScriptコマンド1つです:
+
+```applescript
+tell application "System Events"
+  tell appearance preferences
+    set dark mode to true
+  end tell
+end tell
+```
+
+<Callout type="warning">
+  外観の切り替えにはAutomation権限が必要です。Location権限は、検出された座標による自動的な日の出/日の入りスケジュールだけに必要です（手動座標やカスタム時刻なら、権限なしで使えます）。
+</Callout>
+
+## UI: メニューバー第一、設定は必要なときに
+
+### メニューバーのポップオーバー
+
+<Picture
+  src={MenuBarShot}
+  alt="happymodeのメニューバーポップオーバー。Auto/Light/Darkと次回切り替えのカウントダウンを表示"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+ポップオーバーが主な操作画面です:
+
+- `Auto`、`Light`、`Dark` を切り替える
+- Autoモードでは `Sunrise/Sunset` か `Custom Times` を選ぶ
+- 次に何が起こるかを確認する（カウントダウン + 今日の時刻）
+
+### 設定: 一般、スケジュール、権限
+
+<Picture
+  src={GeneralShot}
+  alt="happymodeの一般設定"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={ScheduleShot}
+  alt="happymodeのスケジュール設定。週間プレビューを表示"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={PermissionsShot}
+  alt="happymodeの権限設定。LocationとAutomation"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## アップデート: シンプル、透過的、レート制限あり
+
+自動アップデートのフレームワークも良いのですが、このアプリではアップデート確認をシンプルに保ちました:
+
+- **GitHub Releases**で最新タグを確認する
+- 自動チェックは**1日1回**にレート制限する
+- 手動の**「アップデートを確認…」**アクションも用意する
+
+小さなユーティリティにはこれで十分ですし、アップデートの仕組み全体が見えていてデバッグしやすくなります。
+
+## インストールとソース
+
+- Homebrew: `brew tap happytoolin/happytap` のあとに `brew install --cask happymode`
+- ソースコード: GitHubの `happytoolin/happymode`
+
+<Callout type="warning" title="Not notarized (yet)">
+  happymodeは現在公証（notarize）されていません。初回起動時にmacOS Gatekeeperがブロックすることがあります。その場合は、**システム設定 → プライバシーとセキュリティ → このまま開く** を使うか、検疫属性を削除してください:
+</Callout>
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/happymode.app"
+```
+
+自分用のmacOSユーティリティを作るなら、メニューバー方式を強くおすすめします。素早い操作、最小限の画面領域、そしてmacOSに馴染むUXが手に入ります。

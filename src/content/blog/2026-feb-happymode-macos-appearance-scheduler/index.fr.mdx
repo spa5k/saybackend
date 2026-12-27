@@ -1,0 +1,253 @@
+---
+title: "happymode : une minuscule app de barre de menus macOS qui garde le mode sombre à l’heure"
+seoTitle: "happymode : planifiez automatiquement le mode sombre de macOS"
+description: "Les coulisses de happymode : une app native de barre de menus macOS qui bascule l’apparence selon le lever/coucher du soleil ou des heures personnalisées, sans API externe."
+date: "2026-02-28"
+slug: "happymode-macos-appearance-scheduler"
+oldPath: "12-happymode-macos-appearance-scheduler"
+ogImage: "/images/happymode-appearance-og.png"
+tags:
+  - "macos"
+  - "swift"
+  - "swiftui"
+  - "appkit"
+  - "menu-bar"
+  - "dark-mode"
+  - "light-mode"
+  - "sunrise"
+  - "sunset"
+  - "corelocation"
+  - "apple-events"
+  - "applescript"
+  - "automation-permissions"
+  - "login-items"
+  - "service-management"
+  - "developer-tools"
+faqs:
+  - question: "Que fait happymode ?"
+    answer: "happymode est une app native de barre de menus macOS qui bascule automatiquement l’apparence du système entre clair et sombre, soit d’après le lever/coucher du soleil à votre position, soit d’après des heures quotidiennes personnalisées."
+  - question: "happymode appelle-t-il une API externe pour le lever/coucher du soleil ?"
+    answer: "Non. Le lever et le coucher du soleil sont calculés localement sur l’appareil grâce aux formules solaires. La position ne sert qu’à obtenir les coordonnées."
+  - question: "Pourquoi happymode a-t-il besoin de la permission Automatisation ?"
+    answer: "L’apparence de macOS est basculée via des Apple Events (System Events). Cela oblige à accorder la permission Automatisation à l’app pour qu’elle puisse modifier le réglage d’apparence du système."
+  - question: "Que se passe-t-il pendant la nuit polaire ou le soleil de minuit ?"
+    answer: "S’il n’y a ni lever ni coucher de soleil un jour donné, happymode classe la journée comme toujours sombre ou toujours claire et adapte son comportement en conséquence, avec des indicateurs clairs dans l’UI."
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+
+import MenuBarShot from "./menu.png";
+import GeneralShot from "./general-settings.png";
+import ScheduleShot from "./schedule-settings.png";
+import PermissionsShot from "./permissions-settings.png";
+import ArchitectureDiagram from "./happymode-architecture.svg?url";
+
+<GitHubRepoCard
+  repo="happytoolin/happymode"
+  title="happytoolin/happymode"
+  description="Le code source, les releases et la doc d’installation sont sur GitHub."
+/>
+
+## Pourquoi ne pas simplement utiliser le mode « Auto » de macOS (ou NightOwl) ?
+
+J’ai essayé.
+
+Sur quelques-unes de mes machines, la bascule d’apparence **Auto** intégrée à macOS n’était
+simplement… pas fiable. Parfois elle ne basculait pas quand elle le devait, et parfois on avait
+l’impression qu’elle « marchait jusqu’à ne plus marcher ».
+
+J’ai aussi essayé **NightOwl**. C’est une bonne app, mais pour mon besoin elle m’a paru :
+
+- un peu incohérente (pour ma configuration), et
+- un peu trop configurable (beaucoup de molettes pour un problème que je voulais banal).
+
+Alors j’ai construit quelque chose d’intentionnellement simple :
+
+- pas de raccourcis globaux / hotkeys
+- pas d’automatisation au-delà de « basculer au bon moment »
+- pas d’API externes
+
+## Pourquoi j’ai construit happymode
+
+Je voulais que mon Mac bascule automatiquement entre clair et sombre — et je voulais que cela
+semble « natif », pas comme un daemon en arrière-plan avec une douzaine de molettes.
+
+Ma liste de souhaits personnelle était assez courte :
+
+- **Aucun service externe** (pas d’appels d’API « météo », pas de tracking, pas de comptes).
+- **Des horaires prévisibles** (soit basés sur le soleil, soit des heures exactes que je choisis).
+- **Une UX consciente des permissions** (macOS peut être strict sur Localisation + Automatisation).
+- **Barre de menus d’abord** (rapide, discret, et qui reste hors du chemin).
+
+C’est devenu **happymode** : une app de barre de menus qui bascule l’apparence selon le
+**lever/coucher du soleil** (calculé en local) ou des **heures quotidiennes personnalisées**.
+
+<Callout type="info">
+  La boucle est volontairement simple : obtenir une coordonnée (ou utiliser le mode manuel),
+  calculer la prochaine transition, et basculer l’apparence quand l’horloge la franchit.
+</Callout>
+
+## L’architecture en un coup d’œil
+
+<img
+  src={ArchitectureDiagram}
+  alt="Diagramme d’architecture : position -> moteur d’horaires solaire/personnalisé -> application de l’apparence -> barre de menus + UI de réglages"
+  loading="lazy"
+/>
+
+À haut niveau :
+
+- **UI de barre de menus** (popover au clic gauche + menu contextuel au clic droit)
+- **Fenêtre de réglages** avec des volets dédiés (General, Schedule, Location, Permissions, About)
+- **ThemeController** qui :
+  - résout la position (ou utilise des coordonnées manuelles)
+  - calcule les transitions lever/coucher du soleil ou les heures personnalisées
+  - met à jour un compte à rebours / le libellé « prochaine bascule »
+  - applique le changement d’apparence
+
+## Planification : lever/coucher du soleil sans aucun appel d’API
+
+Les horaires solaires semblent « simples » jusqu’à ce que vous tombiez sur des cas limites :
+
+- L’utilisateur refuse la localisation.
+- L’utilisateur voyage (le fuseau horaire change).
+- Vous êtes dans des régions avec **nuit polaire** (pas de lever) ou **soleil de minuit** (pas de
+  coucher).
+
+happymode fait les calculs de lever/coucher du soleil en local.
+Si le lever ou le coucher manque pour un jour, il classe la journée comme **toujours sombre** ou
+**toujours claire** et l’affiche dans l’UI au lieu d’échouer silencieusement.
+
+Voici la forme de cette logique (simplifiée) :
+
+```swift
+enum SolarDayType {
+  case normal(sunrise: Date, sunset: Date)
+  case alwaysDark
+  case alwaysLight
+}
+```
+
+<Callout type="default" title="Petit conseil de modélisation">
+  Si vous construisez quoi que ce soit de temporel : modélisez explicitement « aucun événement
+  n’existe ». Cela garde votre logique de planification honnête, surtout dans des situations de
+  calendrier/latitude étranges.
+</Callout>
+
+## Planification : heures quotidiennes personnalisées (Clair à X, Sombre à Y)
+
+Le mode solaire est parfait pour « régler et oublier », mais parfois vous voulez « Sombre à 19 h,
+toujours ».
+
+La planification personnalisée s’articule autour de deux heures de transition quotidiennes :
+
+- une heure **Clair**
+- une heure **Sombre**
+
+Le planificateur cherche :
+
+1. l’événement passé le plus récent (qui indique l’état actuel), et
+2. le prochain événement à venir (qui indique la transition suivante).
+
+L’important est de gérer des cas comme :
+
+- l’heure Clair est après l’heure Sombre (franchit minuit)
+- les deux événements ont lieu le même jour
+- l’utilisateur définit accidentellement des heures identiques (horaire invalide)
+
+## Basculer réellement l’apparence de macOS (et les permissions)
+
+Sur macOS, changer l’apparence du système par programme passe par **System Events**.
+Cela signifie que happymode a besoin de la permission **Automatisation**.
+
+Quand la permission manque, happymode ne fait pas semblant que tout va bien — il affiche un
+avertissement clair et vous dirige vers le bon écran des Réglages Système.
+
+Le mécanisme est volontairement banal : une commande AppleScript qui bascule `dark mode` :
+
+```applescript
+tell application "System Events"
+  tell appearance preferences
+    set dark mode to true
+  end tell
+end tell
+```
+
+<Callout type="warning">
+  La permission Automatisation est requise pour basculer l’apparence. La permission Localisation
+  n’est nécessaire que pour le lever/coucher du soleil automatique selon les coordonnées détectées
+  (vous pouvez toujours utiliser des coordonnées manuelles ou des heures personnalisées sans elle).
+</Callout>
+
+## UI : barre de menus d’abord, réglages quand vous en avez besoin
+
+### Popover de la barre de menus
+
+<Picture
+  src={MenuBarShot}
+  alt="popover de la barre de menus happymode montrant Auto/Light/Dark et le compte à rebours de la prochaine bascule"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Le popover est la surface de contrôle principale :
+
+- basculer entre `Auto`, `Light` et `Dark`
+- en mode Auto, choisir `Sunrise/Sunset` ou `Custom Times`
+- voir ce qui arrive ensuite (compte à rebours + horaires du jour)
+
+### Réglages : General, Schedule, Permissions
+
+<Picture
+  src={GeneralShot}
+  alt="réglages généraux de happymode"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={ScheduleShot}
+  alt="réglages d’horaires de happymode avec aperçu hebdomadaire"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={PermissionsShot}
+  alt="réglages des permissions de happymode pour Localisation et Automatisation"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+## Mises à jour : simples, transparentes et limitées en fréquence
+
+Les frameworks d’auto-update sont formidables, mais pour cette app j’ai gardé la vérification des
+mises à jour simple :
+
+- vérifier **GitHub Releases** pour le dernier tag
+- limiter les vérifications automatiques à **une fois par jour**
+- permettre une action manuelle **« Check for Updates… »**
+
+C’est suffisant pour un petit utilitaire — et cela garde tout le parcours de mise à jour visible et
+débogable.
+
+## Installation et sources
+
+- Homebrew : `brew tap happytoolin/happytap` puis `brew install --cask happymode`
+- Sources : `happytoolin/happymode` sur GitHub
+
+<Callout type="warning" title="Pas encore notarié">
+  happymode n’est pas notarié pour l’instant. Au premier lancement, le Gatekeeper de macOS peut
+  le bloquer. Si cela arrive, utilisez **Réglages Système → Confidentialité et sécurité →
+  Ouvrir malgré tout**, ou supprimez l’attribut de quarantaine :
+</Callout>
+
+```bash
+xattr -dr com.apple.quarantine "/Applications/happymode.app"
+```
+
+Si vous créez des utilitaires macOS pour vous-même, je recommande vivement la voie de la barre de
+menus : vous obtenez des interactions rapides, une surface minimale, et une UX qui se sent chez elle
+sur macOS.

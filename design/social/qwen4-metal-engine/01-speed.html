@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>01-speed</title>
+<link rel="stylesheet" href="social.css" />
+<body class="split h675">
+<svg width="0" height="0" style="position: absolute"><defs>
+  <filter id="marker" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.15" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="rule" x="-2%" y="-2%" width="104%" height="104%">
+    <feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="5" result="w" />
+    <feDisplacementMap in="SourceGraphic" in2="w" scale="1.6" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="pline" x="-3%" y="-10%" width="106%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="2" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.1" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="6" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <pattern id="plus" width="44" height="44" patternUnits="userSpaceOnUse">
+    <path d="M22 18v8M18 22h8" stroke="#141413" stroke-opacity=".13" fill="none" />
+  </pattern>
+  <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M1 1L9 5L1 9" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round" />
+  </marker>
+</defs></svg>
+<svg class="paper" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="url(#plus)" /></svg>
+<div class="brand"><svg viewBox="2 2 44 44"><path fill="#141413" d="M6 6 43 3 42.78 11.66 18.24 13.38 18.66 19.36 42.62 17.69 42 42 5 45 5.22 36.34 29.76 34.62 29.34 28.64 5.38 30.31Z" /></svg>SayBackend</div>
+<h1><span><b>Qwen4 on a Mac:</b><span>a from-scratch Metal engine, <span class="circled">1.9×<svg viewBox="0 0 200 100" preserveAspectRatio="none"><path d="M12 56C6 26 44 7 104 8C162 9 196 26 193 54C190 82 148 95 94 93C42 91 9 78 9 50C9 32 24 17 52 11" /></svg></span> faster in a long chat</span></span></h1>
+<svg class="art" viewBox="0 0 480 420"><path class="line" d="M128 96V330" /><text x="114" y="134" text-anchor="end" style="font-size: 20px">q4</text><text x="114" y="154" text-anchor="end" class="dim" style="font-size: 14px">this engine</text><rect class="m" x="128" y="112" width="262" height="48" fill="#93b2f2" /><text x="402" y="147" text-anchor="start" class="num" style="font-size: 32px">81.5</text><text x="114" y="217" text-anchor="end" style="font-size: 20px">mlx-lm</text><rect class="m" x="128" y="186" width="134.69693251533744" height="48" fill="#c8c4b2" /><text x="274.69693251533744" y="221" text-anchor="start" class="num" style="font-size: 32px">41.9</text><text x="114" y="291" text-anchor="end" style="font-size: 20px">llama.cpp</text><rect class="m" x="128" y="260" width="134.37546012269937" height="48" fill="#c8c4b2" /><text x="274.37546012269934" y="295" text-anchor="start" class="num" style="font-size: 32px">41.8</text><text x="128" y="362" text-anchor="start" class="dim">tokens per second while generating,</text><text x="128" y="385" text-anchor="start" class="dim">with 100,000 tokens of chat history</text><text x="232" y="52" class="hand" text-anchor="start" transform="rotate(-3 232 52)">written from scratch,</text><text x="262" y="84" class="hand" text-anchor="start" transform="rotate(-3 262 84)">in Metal</text><path class="pen" d="M222 60C196 70 180 84 172 104" marker-end="url(#pa)" /></svg>
+<div class="topic"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" fill="#93b2f2" filter="url(#marker)" /></svg>AI</div>
+<div class="sign">— Kamran</div>
+</body>

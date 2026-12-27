@@ -1,0 +1,361 @@
+---
+title: "RAGシステムのためのテキストチャンキング：AIにドキュメントをより理解させる方法"
+seoTitle: "RAGシステムのテキストチャンキング：実践ガイド"
+description: "RAGシステムにおけるテキストの分割方法。文字ベースの分割からアダプティブチャンキングまで、検索精度を高める戦略を解説します。"
+date: "2025-02-03"
+oldPath: "06-rag-chunking"
+tags:
+  - "rag"
+  - "chunking"
+  - "text-chunking"
+  - "rag-chunking"
+  - "rag-chunking-strategies"
+  - "rag-chunking-techniques"
+  - "rag-chunking-methods"
+  - "rag-chunking-algorithms"
+  - "rag-chunking-techniques"
+  - "retrieval-augmented-generation"
+  - "rag"
+  - "text-chunking"
+  - "chunking-strategies"
+  - "ai-document-processing"
+  - "semantic-chunking"
+  - "nlp"
+  - "machine-learning"
+  - "context-preservation"
+  - "document-segmentation"
+  - "text-preprocessing"
+  - "information-retrieval"
+  - "ai-knowledge-management"
+  - "vector-search"
+  - "embedding-models"
+  - "llm-optimization"
+  - "data-processing"
+  - "semantic-search"
+  - "knowledge-graphs"
+  - "ai-research"
+faqs:
+  - question: "RAGにおける「チャンキング」とは何ですか？"
+    answer: "チャンキングとは、埋め込みと検索の前にソースドキュメントをより小さな断片へ分割する方法のことです。良いチャンクは検索の関連性を高め、ハルシネーションを減らします。"
+  - question: "チャンクはどのくらいの大きさにすべきですか？"
+    answer: "万能なサイズはありません。モデルのコンテキスト（プロンプト＋取得したコンテキストを含む）にゆったり収まるサイズから始め、検索精度と下流の回答品質を見ながら調整してください。"
+  - question: "トークン、文字、構造のどれで分割すべきですか？"
+    answer: "可能であれば構造（見出し、段落、セクション）を優先してください。トークン/文字での分割はベースラインですが、構造を意識した分割のほうが意味を保てることが多いです。"
+  - question: "チャンク間にオーバーラップは必要ですか？"
+    answer: "多くの場合は必要です。小さなオーバーラップは境界をまたぐ文脈を保てますが、大きすぎるとインデックスサイズが増え、検索結果に冗長性が入り込むことがあります。"
+  - question: "チャンキング戦略はどう評価すればよいですか？"
+    answer: "固定した質問セットを用意し、recall@kなどの検索指標に加えて、回答品質を定性的に測ります。チャンキングは実験として扱い、変数は一度に1つだけ変えてください。"
+ogImage: "/images/6-rag-chunking-strategies/rag_strategies_og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import { Picture } from "@/components/mdx/Picture";
+import { LevelRows } from "@/components/paper/LevelRows";
+import { TextChunks } from "@/components/paper/TextChunks";
+
+## RAGシステムのためのテキストチャンキング：AIにドキュメントをより理解させる方法
+
+鍵穴から本を読むことを想像してみてください。断片的な情報は拾えても、物語の全体は決して見えません。AIがテキストを間違ったやり方でチャンクに分割するとき、まさにこれが起こります。RAG（Retrieval-Augmented Generation）システムでは、ドキュメントの分割方法が結果の品質を左右します。ここでは、AIにデータの最も明確で有用な見方を与えるための実践的な方法をいくつか見ていきましょう。
+
+### 私のチャンキング経験
+
+少し前、RAGシステムをゼロから構築しなければなりませんでした。埋め込みについては**かじった程度**の知識しかなく、だからこそより良いチャンキングが必要だと気づきました。そこで深く潜りました。研究論文を読み、YouTubeの解説を見て、専門家から学んだのです。学べば学ぶほど、適切なチャンキングがもたらす違いが**計り知れない**ものだと実感しました。
+
+その結果学んだことが、以下の内容です。
+
+### チャンキングが重要な理由
+
+RAGシステムは主に2つのステップで動作します:
+
+- **学習フェーズ** – ドキュメントを、保存できる構造化された意味のある断片に分割する。
+- **回答フェーズ** – 適切なチャンクを引き出し、**正確で関連性の高い**回答を生成する。
+
+チャンキングがうまくいかないと、次のような事態になります:
+
+- **断片的でつながらない概念**（「I love lan...guage processing?」）
+- 無関係な情報が混ざった**混乱を招く回答**
+- 余計なデータによる**応答の遅延**
+
+逆に、正しく行えば:
+
+- **概念が壊れず保たれ**、AIが完全なコンテキストを得られる
+- **検索がより速く、より正確になる**
+- **回答が実際に筋の通ったものになる**
+
+チャンキングは些細な詳細ではなく、どんなRAGシステムにとっても**ゲームチェンジャー**です。次に、**正しく行う方法**を掘り下げていきましょう。
+
+## **テキスト分割の5つの方法──シンプルから高度なものまで**
+
+<Callout type="default">
+  langchainを使う必要はありません。これらは非常に基本的な戦略なので、自分で
+  コードを書けます。
+</Callout>
+
+### 1. **型抜き分割（文字数制限）**
+
+> プロトタイプの素早い作成に最適。パンを切り分けるように、X文字ごとにテキストを切断します。高速ですが雑です。
+
+```python
+from langchain.text_splitter import CharacterTextSplitter
+
+article_content = "Effective text segmentation acts as a cognitive aid for language models."
+
+chopper = CharacterTextSplitter(chunk_size=25, chunk_overlap=8)
+document_slices = chopper.split_text(article_content)
+
+print("Cookie-cutter slices:", document_slices)
+```
+
+```
+Output:
+['Effective text segmen', 'egmenation acts as a', 's a cognitive aid for', 'r language models.']
+```
+
+**注意点：** 「segmen|tation」のように語の途中で切れると意味が失われます。
+
+<TextChunks
+  title="Cookie-cutter: a cut every fixed number of characters"
+  description="One sentence cut into four chunks of a fixed size, with a small overlap. The first cut is in the middle of the word segmentation."
+  lines={["Effective text segmentation acts as a cognitive aid for language models."]}
+  chunks={[
+    { line: 0, from: 0, to: 21, mark: "lilac" },
+    { line: 0, from: 16, to: 37, mark: "blue" },
+    { line: 0, from: 34, to: 55, mark: "amber" },
+    { line: 0, from: 54, to: 72, mark: "sage" },
+  ]}
+  note={{ text: "cut inside a word", line: 0, at: 21 }}
+/>
+
+---
+
+### 2. **自然な区切りでの分割（段落と文）**
+
+> 記事やレポートに最適。段落や句読点といった既存の構造を尊重します。
+
+```python
+from langchain.text_splitter import RecursiveCharacterTextSplitter
+
+research_paper = """
+Modern NLP requires careful data preparation.
+Transformer models like BERT need clean input.
+Proper chunking improves model performance significantly.
+"""
+
+smart_splitter = RecursiveCharacterTextSplitter(chunk_size=150, chunk_overlap=25)
+logical_chunks = smart_splitter.split_text(research_paper)
+
+print("Natural-break chunks:", logical_chunks)
+```
+
+```
+Output:
+['Modern NLP requires careful data preparation.',
+'Transformer models like BERT need clean input.',
+'Proper chunking improves model performance significantly.']
+```
+
+<TextChunks
+  title="Natural breaks: a cut at each sentence end"
+  description="Three sentences. Each sentence is one chunk."
+  lines={[
+    "Modern NLP requires careful data preparation.",
+    "Transformer models like BERT need clean input.",
+    "Proper chunking improves model performance significantly.",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 45, mark: "lilac" },
+    { line: 1, from: 0, to: 46, mark: "blue" },
+    { line: 2, from: 0, to: 57, mark: "amber" },
+  ]}
+  note={{ text: "each chunk is a full sentence", line: 2, at: 57 }}
+/>
+---
+
+### 3. **構造認識分割（技術ドキュメント向け）**
+
+> コード、Markdown、HTMLに最適。ドキュメントのフォーマットをチャンク境界として使います。
+
+```python
+from langchain.text_splitter import MarkdownTextSplitter
+
+technical_guide = """
+## API Documentation
+### Authentication
+- Use OAuth2.0 tokens
+- Token expires every 3600 seconds
+
+### Rate Limits
+- 100 requests/minute
+- Exponential backoff recommended
+"""
+
+doc_splitter = MarkdownTextSplitter(chunk_size=200)
+section_chunks = doc_splitter.split_text(technical_guide)
+
+print("Structured chunks:", section_chunks)
+```
+
+```
+Output:
+['## API Documentation\n\n### Authentication',
+'- Use OAuth2.0 tokens\n- Token expires every 3600 seconds',
+'### Rate Limits\n- 100 requests/minute\n- Exponential backoff recommended']
+```
+
+<TextChunks
+  title="Structure-aware: a cut at each section"
+  description="A Markdown document cut into three chunks: the two headings at the top, the list under Authentication, and the Rate Limits section with its list."
+  lines={[
+    "## API Documentation",
+    "### Authentication",
+    "- Use OAuth2.0 tokens",
+    "- Token expires every 3600 seconds",
+    "### Rate Limits",
+    "- 100 requests/minute",
+    "- Exponential backoff recommended",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 20, mark: "lilac" },
+    { line: 1, from: 0, to: 18, mark: "lilac" },
+    { line: 2, from: 0, to: 21, mark: "blue" },
+    { line: 3, from: 0, to: 34, mark: "blue" },
+    { line: 4, from: 0, to: 15, mark: "amber" },
+    { line: 5, from: 0, to: 21, mark: "amber" },
+    { line: 6, from: 0, to: 33, mark: "amber" },
+  ]}
+  note={{ text: "a heading stays with its list", line: 6, at: 33 }}
+/>
+---
+
+### 4. **意味ベースのチャンキング（セマンティックなグループ化）**
+
+> 複雑な概念に最適。固定ルールではなく概念単位でテキストをクラスタリングします。
+
+```python
+from langchain_experimental.text_splitter import SemanticChunker
+from langchain_openai.embeddings import OpenAIEmbeddings
+
+philosophy_text = """
+Knowledge representation challenges AI systems.
+Vector databases enable semantic similarity searches.
+Together they form modern information retrieval systems.
+"""
+
+meaning_splitter = SemanticChunker(OpenAIEmbeddings())
+idea_clusters = meaning_splitter.split_text(philosophy_text)
+
+print("Conceptual groups:", idea_clusters)
+```
+
+```
+Output:
+['Knowledge representation challenges AI systems.',
+'Vector databases enable semantic similarity searches.',
+'Together they form modern information retrieval systems.']
+```
+
+<TextChunks
+  title="Meaning-based: a cut where the idea changes"
+  description="Three sentences. Each one states a different idea, so each one is its own chunk."
+  lines={[
+    "Knowledge representation challenges AI systems.",
+    "Vector databases enable semantic similarity searches.",
+    "Together they form modern information retrieval systems.",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 47, mark: "lilac" },
+    { line: 1, from: 0, to: 53, mark: "blue" },
+    { line: 2, from: 0, to: 56, mark: "amber" },
+  ]}
+  note={{ text: "three ideas, three chunks", line: 2, at: 56 }}
+/>
+---
+
+### 5. **アダプティブチャンキング（AIによるグループ化）**
+
+> 最先端のアプリケーション向け。LLMを使ってコンテンツを動的に整理します。
+
+<Callout type="warning">
+  これは仮想的な例です。コンテンツブロックは、上のセマンティックチャンカーか
+  ら取得するとします。
+</Callout>
+
+AdaptiveGrouperは仮想的な高度なモジュールです。実際には自分のコードで実装する必要があります。LLMを使って、各コンテンツブロックのタイトル、要約、グループタイプを生成します。
+狙いは、これらのチャンクが単独でも組み合わせてもうまく機能することです。セマンティックチャンカーからのチャンクと、アダプティブグルーパーでグループ化・要約されたチャンクのようなイメージです。
+
+```python
+from custom_context_engine import AdaptiveGrouper  # Hypothetical advanced module
+
+content_blocks = [
+    "Neural networks require quality training data.",
+    "Embedding models convert text to numerical vectors.",
+    "These components power modern semantic search systems."
+]
+
+context_organizer = AdaptiveGrouper()
+for block in content_blocks:
+    context_organizer.analyze_content(block)
+
+smart_groups = context_organizer.generate_clusters()
+print("Adaptive clusters:", smart_groups)
+```
+
+```
+Output:
+[Document(content='Neural networks require quality training data. These components power modern semantic search systems.', metadata={'group_type': 'technical_concepts'}),
+ Document(content='Embedding models convert text to numerical vectors.', metadata={'group_type': 'implementation_details'})]
+```
+
+<TextChunks
+  title="Adaptive: the model groups blocks by type"
+  description="Three content blocks. The model puts the first and the third block in one group, technical concepts, and the second block in another group, implementation details."
+  lines={[
+    "Neural networks require quality training data.",
+    "Embedding models convert text to numerical vectors.",
+    "These components power modern semantic search systems.",
+  ]}
+  chunks={[
+    { line: 0, from: 0, to: 46, mark: "lilac" },
+    { line: 1, from: 0, to: 51, mark: "amber" },
+    { line: 2, from: 0, to: 54, mark: "lilac" },
+  ]}
+  legend={[
+    { label: "technical_concepts", mark: "lilac" },
+    { label: "implementation_details", mark: "amber" },
+  ]}
+  note={{ text: "grouped with block 1", line: 2, at: 54 }}
+/>
+---
+
+## **チャンキング戦略の選び方**
+
+<LevelRows
+  title="The five strategies compared"
+  columns={[
+    { label: "Complexity", max: 4, mark: "blue" },
+    { label: "Context kept", max: 5, mark: "lilac" },
+    { label: "Cost", max: 4, mark: "amber" },
+  ]}
+  rows={[
+    { label: "Cookie-cutter", sub: "Quick prototypes", values: [1, 1, 1] },
+    { label: "Natural breaks", sub: "Articles and reports", values: [2, 4, 2] },
+    { label: "Structure-aware", sub: "Technical documentation", values: [2, 5, 2] },
+    { label: "Meaning-based", sub: "Research papers", values: [3, 5, 3] },
+    { label: "Adaptive", sub: "Enterprise knowledge systems", values: [4, 5, 4] },
+  ]}
+  caption="For adaptive chunking, use prompt caching to reduce the cost."
+/>
+
+**プロのコツ：** シンプルに始めて、必要に応じて拡張しましょう。ほとんどのアプリケーションは自然な区切りでの分割で十分機能し、技術ドキュメントは構造認識のアプローチが有効です。アダプティブチャンキングはミッションクリティカルなシステムにとっておきましょう。
+
+忘れないでください。最良のチャンキング戦略は、人間が自然に情報を処理するやり方を映し出します。関連する概念をまとめつつ、扱いやすい断片サイズを維持するのです。さまざまなアプローチを試し、AIのパフォーマンスへの影響を観察しましょう。
+
+<Callout type="default">
+  最近のLLMは非常に安価で高速になり、コンテキストウィンドウも非常に大きく
+  なりました。ドキュメント全体をほぼ一度に入れられるほどです。そのため、小さ
+  なチャンクをいくつも作る必要はありません。セマンティックチャンキングを
+  10,000トークン程度のチャンクで行い、AdaptiveGrouperと組み合わせてみてくだ
+  さい。
+</Callout>
+
+> これは埋め込みモデルにも依存します。近年は、[BGE-m3](https://huggingface.co/BAAI/bge-m3) や [nomic-embed-text](https://huggingface.co/nomic-ai/nomic-embed-text-v1.5) のようにローカルで実行できるモデルでも、ドキュメント全体を一度に扱う能力は十分すぎるほどあります。あるいはGeminiの無料埋め込みAPIを使うのもよいでしょう。

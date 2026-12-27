@@ -1,30 +1,18 @@
-import {
-  Link,
-  createFileRoute,
-  notFound,
-  redirect,
-} from '@tanstack/react-router'
-import { Suspense } from 'react'
+import { createFileRoute, notFound, redirect } from '@tanstack/react-router'
 
-import { MarkdownLogo } from '@phosphor-icons/react'
-
+import { BlogPostPage } from '@/components/pages/BlogPostPage'
 import {
-  formatDate,
   getPost,
-  getRelatedPosts,
   legacyPostRedirects,
-  posts,
+  postTranslationLocales,
 } from '@/lib/content'
-import { Giscus } from '@/components/Giscus'
-import { Circled } from '@/components/paper/Figure'
-import { PageHero } from '@/components/paper/PageHero'
-import { sceneOf } from '@/components/paper/scenes'
-import { heroOf } from '@/lib/heroes'
-import { markOf } from '@/lib/marks'
-import CodeWindow from '@/components/mdx/CodeWindow'
-import PostLink from '@/components/mdx/PostLink'
-import ResponsiveTable from '@/components/mdx/ResponsiveTable'
-import { SITE, breadcrumb, seo, toIsoDateTime } from '@/lib/site'
+import {
+  blogAlternates,
+  breadcrumb,
+  seo,
+  SITE,
+  toIsoDateTime,
+} from '@/lib/site'
 
 export const Route = createFileRoute('/blog/$slug')({
   ssr: true,
@@ -51,6 +39,7 @@ export const Route = createFileRoute('/blog/$slug')({
       tags: post.tags ?? [],
       ogImage: post.ogImage,
       faqs: post.faqs,
+      translations: postTranslationLocales(post),
     }
   },
   head: ({ loaderData }) => {
@@ -67,6 +56,10 @@ export const Route = createFileRoute('/blog/$slug')({
       publishedTime: loaderData.date,
       modifiedTime: loaderData.updated ?? loaderData.date,
       tags: articleTags,
+      alternates: blogAlternates(loaderData.slug, [
+        'en',
+        ...loaderData.translations,
+      ]),
       schema: {
         '@context': 'https://schema.org',
         '@graph': [
@@ -97,7 +90,7 @@ export const Route = createFileRoute('/blog/$slug')({
             dateModified: toIsoDateTime(loaderData.updated ?? loaderData.date),
             description: loaderData.description,
             mainEntityOfPage: { '@type': 'WebPage', '@id': url },
-            inLanguage: 'en-US',
+            inLanguage: 'en',
             about: articleTags,
             keywords: articleTags.join(', '),
           },
@@ -130,145 +123,5 @@ export const Route = createFileRoute('/blog/$slug')({
 
 function PostPage() {
   const { slug } = Route.useParams()
-  const post = getPost(slug)
-  if (!post) return null
-  const postIndex = posts.findIndex((item) => item.slug === post.slug)
-  const newerPost = postIndex > 0 ? posts.at(postIndex - 1) : undefined
-  const olderPost = posts.at(postIndex + 1)
-  const related = getRelatedPosts(post).filter(
-    (candidate) =>
-      candidate.slug !== newerPost?.slug && candidate.slug !== olderPost?.slug,
-  )
-  const Content = post.Content
-
-  return (
-    <article className="post-page">
-      <PageHero
-        motif={heroOf(post)}
-        scene={sceneOf(post.slug)}
-        eyebrow={markOf(post).name}
-        title={<PostTitle title={post.title} />}
-        meta={
-          <div className="post-byline">
-            <a
-              href="https://kamran.sh/"
-              target="_blank"
-              rel="noopener"
-              title="Portfolio"
-            >
-              Kamran Tahir
-            </a>
-            <time dateTime={post.date}>{formatDate(post.date)}</time>
-            <span>{post.readingMinutes} min</span>
-            <a
-              href={`/blog/${post.slug}.md`}
-              rel="alternate"
-              type="text/markdown"
-              title="View this article as Markdown"
-            >
-              <MarkdownLogo aria-hidden size={13} weight="bold" />
-              Markdown
-            </a>
-          </div>
-        }
-      />
-      {post.wip ? (
-        <div className="page-narrow wip-note">
-          This article is a work in progress and may change.
-        </div>
-      ) : null}
-      <div className="post-body">
-        <Suspense fallback={null}>
-          <Content
-            components={{
-              a: PostLink,
-              pre: CodeWindow,
-              table: ResponsiveTable,
-            }}
-          />
-        </Suspense>
-        <footer className="post-end not-typography">
-          <div className="post-tags">
-            <span className="post-tombstone" aria-hidden="true" />
-            {(post.tags ?? []).slice(0, 5).map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </div>
-          <span className="hand">— Kamran</span>
-        </footer>
-      </div>
-      <nav className="post-navigation" aria-label="More articles">
-        {newerPost ? (
-          <Link
-            to="/blog/$slug/"
-            params={{ slug: newerPost.slug }}
-            reloadDocument
-          >
-            <span>← Newer</span>
-            <strong>{newerPost.title}</strong>
-          </Link>
-        ) : (
-          <span />
-        )}
-        {olderPost ? (
-          <Link
-            to="/blog/$slug/"
-            params={{ slug: olderPost.slug }}
-            reloadDocument
-          >
-            <span>Older →</span>
-            <strong>{olderPost.title}</strong>
-          </Link>
-        ) : null}
-      </nav>
-      <section className="post-comments" aria-label="Comments">
-        <p className="eyebrow">Discussion</p>
-        <Giscus term={post.oldPath} />
-      </section>
-      {related.length ? (
-        <aside className="related-posts">
-          <p className="eyebrow">Keep reading</p>
-          <div>
-            {related.map((item) => (
-              <Link
-                key={item.slug}
-                to="/blog/$slug/"
-                params={{ slug: item.slug }}
-                reloadDocument
-              >
-                <span>{item.tags?.[0] ?? 'Article'}</span>
-                <strong>{item.title}</strong>
-              </Link>
-            ))}
-          </div>
-        </aside>
-      ) : null}
-    </article>
-  )
-}
-
-/**
- * "Name: the rest" titles get the name in bold sans above the serif line.
- * The first headline number (77×, 95%) gets a pen circle.
- */
-function PostTitle({ title }: { title: string }) {
-  const split = title.match(/^([^:]{3,36}):\s+(.+)$/)
-  const lead = split?.[1]
-  const rest = split?.[2] ?? title
-  const figure = rest.match(/\d[\d.,]*\s?(?:×|%)/)
-  const start = figure?.index ?? -1
-  return (
-    <>
-      {lead ? <b>{lead}:</b> : null}
-      {figure && start >= 0 ? (
-        <>
-          {rest.slice(0, start)}
-          <Circled>{figure[0]}</Circled>
-          {rest.slice(start + figure[0].length)}
-        </>
-      ) : (
-        rest
-      )}
-    </>
-  )
+  return <BlogPostPage locale="en" slug={slug} />
 }

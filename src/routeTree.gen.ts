@@ -31,6 +31,8 @@ import { Route as TagsIndexRouteImport } from './routes/tags.index'
 import { Route as TagsTagRouteImport } from './routes/tags.$tag'
 import { Route as TopicsIndexRouteImport } from './routes/topics.index'
 import { Route as TopicsTopicRouteImport } from './routes/topics.$topic'
+import { Route as LocaleBlogIndexRouteImport } from './routes/$locale/blog.index'
+import { Route as LocaleBlogSlugRouteImport } from './routes/$locale/blog.$slug'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -144,6 +146,16 @@ const TopicsTopicRoute = TopicsTopicRouteImport.update({
   path: '/topics/$topic',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LocaleBlogIndexRoute = LocaleBlogIndexRouteImport.update({
+  id: '/$locale/blog/',
+  path: '/$locale/blog/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LocaleBlogSlugRoute = LocaleBlogSlugRouteImport.update({
+  id: '/$locale/blog/$slug',
+  path: '/$locale/blog/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -168,6 +180,8 @@ export interface FileRoutesByFullPath {
   '/projects/': typeof ProjectsIndexRoute
   '/tags/': typeof TagsIndexRoute
   '/topics/': typeof TopicsIndexRoute
+  '/$locale/blog/$slug': typeof LocaleBlogSlugRoute
+  '/$locale/blog/': typeof LocaleBlogIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -192,6 +206,8 @@ export interface FileRoutesByTo {
   '/projects': typeof ProjectsIndexRoute
   '/tags': typeof TagsIndexRoute
   '/topics': typeof TopicsIndexRoute
+  '/$locale/blog/$slug': typeof LocaleBlogSlugRoute
+  '/$locale/blog': typeof LocaleBlogIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -217,6 +233,8 @@ export interface FileRoutesById {
   '/projects/': typeof ProjectsIndexRoute
   '/tags/': typeof TagsIndexRoute
   '/topics/': typeof TopicsIndexRoute
+  '/$locale/blog/$slug': typeof LocaleBlogSlugRoute
+  '/$locale/blog/': typeof LocaleBlogIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -243,6 +261,8 @@ export interface FileRouteTypes {
     | '/projects/'
     | '/tags/'
     | '/topics/'
+    | '/$locale/blog/$slug'
+    | '/$locale/blog/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -267,6 +287,8 @@ export interface FileRouteTypes {
     | '/projects'
     | '/tags'
     | '/topics'
+    | '/$locale/blog/$slug'
+    | '/$locale/blog'
   id:
     | '__root__'
     | '/'
@@ -291,6 +313,8 @@ export interface FileRouteTypes {
     | '/projects/'
     | '/tags/'
     | '/topics/'
+    | '/$locale/blog/$slug'
+    | '/$locale/blog/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -316,6 +340,8 @@ export interface RootRouteChildren {
   ProjectsIndexRoute: typeof ProjectsIndexRoute
   TagsIndexRoute: typeof TagsIndexRoute
   TopicsIndexRoute: typeof TopicsIndexRoute
+  LocaleBlogSlugRoute: typeof LocaleBlogSlugRoute
+  LocaleBlogIndexRoute: typeof LocaleBlogIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -474,6 +500,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TopicsTopicRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$locale/blog/': {
+      id: '/$locale/blog/'
+      path: '/$locale/blog'
+      fullPath: '/$locale/blog/'
+      preLoaderRoute: typeof LocaleBlogIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$locale/blog/$slug': {
+      id: '/$locale/blog/$slug'
+      path: '/$locale/blog/$slug'
+      fullPath: '/$locale/blog/$slug'
+      preLoaderRoute: typeof LocaleBlogSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -500,6 +540,8 @@ const rootRouteChildren: RootRouteChildren = {
   ProjectsIndexRoute: ProjectsIndexRoute,
   TagsIndexRoute: TagsIndexRoute,
   TopicsIndexRoute: TopicsIndexRoute,
+  LocaleBlogSlugRoute: LocaleBlogSlugRoute,
+  LocaleBlogIndexRoute: LocaleBlogIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

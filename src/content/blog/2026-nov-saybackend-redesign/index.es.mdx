@@ -1,0 +1,172 @@
+---
+title: "SayBackend, rediseñado: papel, rotulador y bolígrafo"
+seoTitle: "Rediseño de SayBackend: papel, rotulador y bolígrafo"
+description: "El nuevo aspecto de SayBackend: figuras dibujadas en SVG puro con un solo filtro, sin librería de gráficos, un color por tema y una tarjeta para compartir hecha a mano para cada post."
+date: "2026-11-20"
+slug: "saybackend-redesign-paper-marker-pen"
+ogImage: "/images/2026-redesign-og.png"
+tags:
+  - "changelog"
+  - "design"
+  - "svg"
+  - "css"
+  - "cloudflare-workers"
+---
+
+import { NumberBand } from "@/components/paper/NumberBand";
+import {
+  FooterBand,
+  MarkerEdge,
+  SceneBand,
+  SceneWall,
+  SubjectColours,
+  ThreeLayers,
+} from "@/components/react/blog/redesign/RedesignFigures";
+
+El sitio se había convertido en un muro de texto con gráficos que parecían el dashboard de cualquiera. Quería una página que se leyera como mi propio cuaderno: poco texto, números grandes y dibujos que muestran cómo funciona cada cosa.
+
+Este post es el changelog de ese rediseño, y las notas sobre cómo está construido.
+
+## Tres capas
+
+Cada página y cada figura se construye con las mismas tres capas. **Papel** es el fondo cálido, con marcas de más tenues donde se apoya un dibujo. **Rotulador** es cada forma rellena: un tinte plano y claro con un borde irregular. **Bolígrafo** es la parte que es mía: una nota escrita a mano, una flecha, un círculo alrededor de un número.
+
+<ThreeLayers />
+
+El límite de la capa de bolígrafo es lo que más importa. Una figura recibe una nota, y la nota apunta al resultado. Con dos notas, el lector no sabe dónde mirar.
+
+## Un filtro crea el rotulador
+
+No dibujé formas irregulares. Cada forma es un `rect` o `path` normal de SVG, y un solo filtro les da a todas el aspecto de rotulador.
+
+<MarkerEdge />
+
+El filtro aplica ruido dos veces. El ruido fino se convierte en una máscara alfa que quita un poco de tinta del relleno, para que el tinte no sea plano. Después, el ruido grueso desplaza los píxeles una pequeña distancia, para que un borde recto deje de serlo.
+
+```xml
+<filter id="pp-marker" x="-6%" y="-6%" width="112%" height="112%">
+  <!-- 1. fine grain: take a little ink out of the fill -->
+  <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="grain" />
+  <feColorMatrix in="grain" type="luminanceToAlpha" result="alpha" />
+  <feComposite in="SourceGraphic" in2="alpha" operator="arithmetic"
+    k1="0" k2="1" k3="-.15" k4="0" result="inked" />
+  <!-- 2. coarse noise: move the pixels, so the edge is rough -->
+  <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="warp" />
+  <feDisplacementMap in="inked" in2="warp" scale="2.8"
+    xChannelSelector="R" yChannelSelector="G" />
+</filter>
+```
+
+El shell del sitio renderiza este filtro una sola vez. Una forma se suma con `filter="url(#pp-marker)"`. Las semillas son fijas, así que una figura se ve igual en cada carga y en cada tarjeta para compartir.
+
+## Sin librería de gráficos
+
+<NumberBand value="7" note="and no new one added">
+  paquetes de gráficos y diagramas eliminados. Cada figura es ahora un pequeño componente de React que devuelve SVG.
+</NumberBand>
+
+Los posts antiguos usaban cuatro librerías distintas de gráficos y diagramas, y cada una traía su propio aspecto. Eliminé `recharts`, `chart.js` con su wrapper de React y su adaptador de fechas, `@tanstack/charts`, `@xyflow/react` y `d3-scale`.
+
+En su lugar hay un conjunto pequeño de componentes de figura: barras de antes y después, barras ordenadas, una barra de segmentos, una figura de líneas, una matriz de puntos, filas de bloques. Cuando ninguno encaja, el post recibe su propio dibujo. Ese es el caso normal para un mecanismo, y las figuras de este post son dibujos de ese tipo.
+
+Una regla decide lo que dibujo. La figura debe mostrar el mecanismo del post: qué se reutiliza, dónde se ejecuta el hook, dónde se corta el texto. Un dibujo que encaje con cualquier post es el dibujo equivocado.
+
+## Un color por tema
+
+Un post toma su color de sus tags. El color después acompaña al post a la home, a las listas de posts, al hero y a la tarjeta para compartir.
+
+<SubjectColours />
+
+En una figura, los colores tienen un segundo trabajo. La arena es la línea base: "antes", o "el resto". Un tinte es el tema. Un segundo tinte aparece solo cuando la figura tiene un segundo tema.
+
+## La home
+
+La home tiene tres partes. El post más reciente abre, con su dibujo. Debajo hay una cuadrícula de tiles, donde cada tile muestra el dibujo de su post. Al final, una línea de tiempo: un cuadrado por post sobre una línea dibujada, en el color de su tema.
+
+El dibujo de un tile es el dibujo hero del post, recortado por su `viewBox`. Guardo un recorte por dibujo en una tabla, porque un recorte fijo cortaba mal la mayoría.
+
+## Tarjetas para compartir, hechas a mano
+
+Cada post tiene su propia tarjeta para compartir. Una tarjeta es un único archivo HTML de 1200 × 630, con un título corto escrito para la tarjeta y un dibujo del mecanismo del post. Una hoja de estilos compartida guarda el layout y las fuentes.
+
+Probé un script que estampaba tarjetas a partir de los datos del post. Todas las tarjetas salían iguales, así que lo borré. Ahora escribo cada tarjeta, y headless Chrome la exporta:
+
+```sh
+chrome --headless=new --hide-scrollbars --allow-file-access-from-files \
+  --window-size=1200,630 \
+  --screenshot=public/images/my-post-og.png \
+  "file://$PWD/design/og/my-post-og.html"
+```
+
+Para este rediseño pasé las 19 tarjetas al nuevo papel y colores y las exporté de nuevo.
+
+## Comentarios a juego
+
+Los comentarios funcionan con giscus, que se renderiza en un frame en otro origin. Sus temas estándar parecían otro sitio, así que escribí dos temas, claro y oscuro, con los mismos tokens de color.
+
+giscus carga un tema personalizado como hoja de estilos con CORS. Un archivo estático no tiene ese header aquí, así que el Worker delante del sitio devuelve los dos archivos:
+
+```ts
+const giscusTheme = giscusThemes.get(pathname)
+if (giscusTheme) {
+  return new Response(giscusTheme, {
+    headers: {
+      'Content-Type': 'text/css; charset=utf-8',
+      'Access-Control-Allow-Origin': 'https://giscus.app',
+      'Cache-Control': 'public, max-age=3600',
+    },
+  })
+}
+```
+
+Cuando el lector cambia el tema del sitio, la página envía al frame un mensaje `setConfig` con la otra hoja de estilos.
+
+## Un header que se mueve
+
+Cada post tiene su propio dibujo de líneas en su header. El dibujo muestra el mecanismo del post, y se mueve. Este es el de la parte superior de esta página: las líneas rectas se convierten en líneas dibujadas a mano.
+
+<SceneBand slug="saybackend-redesign-paper-marker-pen" caption="Move the pointer across the drawing. It moves the point where the lines change." />
+
+Un dibujo es una función. Recibe el tiempo y la posición del puntero, y devuelve una lista de paths de SVG.
+
+```ts
+type Shape = { d: string; k: ShapeKind; c?: MarkName }
+type Scene = (time: number, pointer: number | null) => Array<Shape>
+```
+
+El servidor llama a la función con tiempo cero y envía ese frame como SVG plano, así que el dibujo está ahí antes de que se ejecute cualquier script. En el navegador, un bucle llama a la función 30 veces por segundo y cambia solo el `d` de cada path. No se añade ni se elimina ningún elemento.
+
+Tres reglas lo mantienen discreto. Un dibujo se mueve solo mientras está en pantalla. Se queda quieto para el lector que desactiva el movimiento. Y no tiene texto, así que nunca compite con el título.
+
+<SceneWall />
+
+Estas líneas son bolígrafo, no rotulador. No pasan por el filtro, así que moverlas es barato.
+
+## Un footer que cambia
+
+El footer también tiene un dibujo. En un post, es el dibujo del header, así que la página termina donde empezó. En cada otra página es uno de tres dibujos de líneas: líneas que se unen en una, crestas o contornos. El path de la página elige el dibujo, así que una página siempre muestra el mismo.
+
+<FooterBand />
+
+## Inspiraciones
+
+Este aspecto no nació de la nada. Tres sitios marcaron la dirección.
+
+- [vincent.build](https://vincent.build/openclaw-ci-cost-reduction/). Un post de allí me mostró cuán poco texto necesita un post técnico y cuánto espacio puede ocupar un header grande.
+- [El sitio de Armin Ronacher](https://ronacher.eu/). Es ordenado y tranquilo, y nada en la página está ahí por decoración.
+- Las páginas de investigación de Anthropic, como el [Economic Index](https://www.anthropic.com/economic-index) y [Teaching AI to build scientific models](https://www.anthropic.com/research/teaching-ai-to-build-scientific-models). Sus diagramas son planos y ligeros, algunas figuras usan todo el ancho de la página, y los headers se mueven un poco.
+
+Mi primera versión se parecía demasiado a las páginas de Anthropic. Así que cambié el papel, los colores y la línea hasta que la página fue mía: el bolígrafo se volvió negro, los tintes se aclararon y cada post recibió su propio dibujo.
+
+## Referencias
+
+- [`feTurbulence`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feTurbulence) y [`feDisplacementMap`](https://developer.mozilla.org/en-US/docs/Web/SVG/Element/feDisplacementMap) en MDN, las dos primitivas de filtro detrás del borde de rotulador.
+- [Uso avanzado de giscus](https://github.com/giscus/giscus/blob/main/ADVANCED-USAGE.md), para temas personalizados y el mensaje `setConfig`.
+
+## Límites
+
+- Una figura en un móvil conserva su tamaño completo y se desplaza lateralmente. Preferí eso antes que etiquetas pequeñas que nadie puede leer.
+- El frame de comentarios usa fuentes del sistema. Las fuentes del sitio no se cargan dentro.
+- El borde irregular es un filtro, y un filtro se ejecuta de nuevo cada vez que cambia su forma. Así que ninguna forma se mueve dentro del filtro. Una figura de rotulador aparece con un fundido como una sola capa, y solo las líneas de bolígrafo se mueven.
+
+Las reglas de todo esto están en el repositorio, como una guía de diseño breve junto al código, para que el próximo post parta de la misma página.

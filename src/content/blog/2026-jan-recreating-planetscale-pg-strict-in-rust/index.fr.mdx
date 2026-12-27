@@ -1,0 +1,604 @@
+---
+title: "Recréer le pg_strict de PlanetScale en Rust : journal de développement"
+description: "Journal de développement du clonage du pg_strict de PlanetScale en Rust : pièges de sqlparser, hooks d’exécution et une solution post_parse_analyze_hook sans surcoût."
+date: "2026-01-31"
+draft: false
+wip: false
+tags:
+  - "postgres"
+  - "postgresql"
+  - "database"
+  - "safety"
+  - "extension"
+  - "rust"
+  - "pgrx"
+  - "backend"
+  - "devops"
+faqs:
+  - question: "Qu’est-ce que pg_strict (et quel problème résout-il) ?"
+    answer: "pg_strict est une couche de rigueur pour PostgreSQL qui aide à empêcher les patterns SQL dangereux d’atteindre la production. L’objectif est de repérer les pièges tôt — avant qu’ils ne deviennent des incidents."
+  - question: "Pourquoi ne pas simplement parser le SQL avec une bibliothèque comme sqlparser ?"
+    answer: "Le parsing du SQL seul ne suffit généralement pas : on perd du contexte comme les tables résolues, les types et les réécritures de requêtes. Se greffer sur le pipeline de parsing/analyse propre de Postgres garde les vérifications précises sans se battre avec la base de données."
+  - question: "À quoi sert post_parse_analyze_hook ici ?"
+    answer: "Il s’exécute après que Postgres a effectué le parsing et l’analyse d’une requête, ce qui permet d’inspecter un arbre de requête entièrement résolu. Cela rend pratique l’application de règles strictes avec bien moins de faux positifs."
+  - question: "Cette approche est-elle sûre pour la production ?"
+    answer: "Elle peut l’être, à condition de garder des vérifications rapides, déterministes et bien testées. L’essentiel est d’éviter les calculs lourds dans les hooks et d’échouer de manière sûre avec des messages d’erreur clairs."
+  - question: "Comment construire des extensions Postgres en Rust ?"
+    answer: "L’approche habituelle est `pgrx`, qui fournit des bindings Rust et l’outillage pour compiler et empaqueter les extensions. Cet article déroule le journal de développement et les points d’intégration clés."
+slug: recreating-planetscale-pg-strict-in-rust
+ogImage: "/images/pg-strict-og.png"
+---
+
+import Callout from "@/components/mdx/Callout";
+import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
+import { Picture } from "@/components/mdx/Picture";
+import { PgStrictPlayground } from "@/components/react/blog/pgstrict/PgStrictBlocks";
+import {
+  AttemptLadder,
+  ExtensionMap,
+  ModeGrid,
+  QueryPipeline,
+} from "@/components/react/blog/pgstrict/PgStrictFigures";
+import ImgCreateExtension from "./1-create-extension.png";
+import ImgConfig from "./2-config.png";
+import ImgTableState from "./3-table-state-with-rows.png";
+import ImgWarnConfig from "./4-setting-warn-config.png";
+import ImgWarnBehavior from "./5-delete-update-with-warn.png";
+import ImgOnBlocks from "./6-setting-on-update-erroring-out.png";
+import ImgValidUpdateWhere from "./7-valid-update-query-with-where.png";
+import ImgTxnSetLocalOff from "./8-transaction-turning-off.png";
+import ImgCtesWhere from "./9-ctes-with-where.png";
+
+## Recréer le pg_strict de PlanetScale en Rust
+
+Récemment, PlanetScale a publié une extension pg_strict [ici](https://x.com/PlanetScale/status/2011853851654275368) et j’ai voulu voir si je pouvais la reproduire et la publier en open source, ayant déjà un peu d’expérience dans l’écriture d’extensions Postgres en Rust comme [uids-postgres](https://github.com/spa5k/uids-postgres) et [slugify-postgres](https://github.com/spa5k/slugify-postgres).
+
+J’ai donc écrit une petite extension Postgres en Rust du même nom : [pg_strict](https://github.com/spa5k/pg_strict). L’objectif est le même que celui de l’extension de PlanetScale : bloquer les instructions UPDATE et DELETE sans clause WHERE.
+
+<Picture
+  src={ImgCreateExtension}
+  alt="Sortie psql montrant CREATE EXTENSION pg_strict et la ligne de pg_extension avec extname pg_strict et extversion 1.0.2"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+_L’installation suit le flux normal d’un `CREATE EXTENSION pg_strict;`. Le reste de cet article porte sur la manière de bloquer de façon fiable les instructions dangereuses à la bonne étape du pipeline de Postgres._
+
+Je pensais que la compilation serait simple. Elle ne l’a pas été. La partie difficile n’était pas le code Rust, mais le choix de la phase _correcte_ du pipeline de Postgres et du parser _correct_.
+
+Cet article est un journal détaillé de l’évolution de cette extension : d’une preuve de concept naïve basée sur le parsing de chaînes à une intégration profonde avec la phase d’analyse propre de Postgres.
+
+---
+
+## Le problème
+
+Ce problème, on le connaît tous, non ?
+
+```sql
+UPDATE users SET status = 'inactive';
+DELETE FROM sessions;
+```
+
+C’est du SQL valide, et un incident de données qui n’attend que de survenir. L’extension doit :
+
+- bloquer bruyamment quand il le faut
+- rester assez simple pour qu’on la garde activée
+- se sentir native de Postgres (GUCs, rôles, sessions)
+
+---
+
+## Notions de base : le pipeline de requêtes de Postgres et les hooks
+
+Avant le journal de développement, voici le modèle mental qui a rendu toutes les autres décisions évidentes. Postgres traite les requêtes en étapes distinctes, et `pgrx` permet de s’y greffer.
+
+<QueryPipeline
+  bleed
+  title="Le pipeline de requêtes de Postgres et les deux points de hook"
+  hooks={[
+    {
+      at: "Analyzer",
+      name: "post_parse_analyze_hook",
+      steps: ['L’analyse est terminée', 'Sûre ? Non : bloquer. Oui : continuer.'],
+    },
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      steps: ['L’exécution démarre', 'Sûre ? Non : bloquer. Oui : continuer.'],
+    },
+  ]}
+/>
+
+Ce que chaque étape donne réellement :
+
+- **Parser** : uniquement l’arbre syntaxique, aucune garantie sémantique.
+
+- **Parse/Analyze** : un véritable arbre `Query` avec `commandType`, `jointree` et `quals`. Il représente l’_intention_ de la requête.
+
+- Petite explication :
+  - `commandType` : UPDATE, DELETE, etc.
+  - `jointree` : l’arbre FROM/JOIN (les relations qui sont scannées/jointes).
+  - `quals` : l’arbre d’expressions du filtre booléen (typiquement les conditions du `WHERE`). S’il est null, il n’y a pas de filtre.
+
+- **Planner** : un arbre de plan optimisé pour l’exécution.
+
+- **Executor** : traitement des lignes et effets de bord. C’est là que la requête s’exécute réellement.
+
+Mon parcours a consisté à remonter du bas (Executor) vers le haut (Analyzer).
+
+<AttemptLadder />
+
+---
+
+## Étape 0 : preuve de concept (hook Executor)
+
+Pour commencer, je voulais simplement vérifier que j’étais capable d’intercepter une requête, tout court. J’ai mis en place un `ExecutorRun_hook` basique. Il s’exécute juste avant que Postgres ne commence à exécuter le plan.
+
+L’objectif ici était simple : puis-je voir la chaîne SQL et stopper l’exécution ?
+
+<QueryPipeline
+  title="Étape 0 : un hook à l’Executor"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "flawed",
+      steps: ['Extraire le texte source de la requête', 'Est-ce un UPDATE ou un DELETE ?', 'Oui : journaliser « Je te vois »'],
+    },
+  ]}
+/>
+
+Cela a fonctionné. J’avais vérifié que les hooks de `pgrx` étaient correctement branchés. Il me fallait maintenant réellement parser cette chaîne SQL pour voir si elle comportait une clause `WHERE`.
+
+---
+
+## Étape 1 : la tentative avec Tree-sitter (échec)
+
+Mon premier réflexe pour le parsing fut **Tree-sitter**. C’est moderne, rapide, et je l’avais déjà utilisé. J’ai tenté d’intégrer `tree-sitter-sql` (ou des grammaires spécifiques à Postgres) dans le hook pour analyser la chaîne.
+
+<QueryPipeline
+  title="Étape 1 : tree-sitter dans le hook"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "abandoned",
+      steps: ['Donner le texte SQL à tree-sitter', 'Problèmes de compilation et d’édition de liens'],
+      result: "Abandonné",
+    },
+  ]}
+/>
+
+J’ai passé quelques heures à me battre avec des scripts de compilation et des problèmes d’édition de liens. Intégrer un parser générique me semblait excessif alors que je tournais déjà _dans_ un moteur de base de données doté d’un parser de classe mondiale. J’ai vite abandonné cette voie.
+
+---
+
+## Étape 2 : l’approche avec `sqlparser` (défaillante)
+
+Ensuite, je me suis tourné vers le crate Rust natif `sqlparser`, un parser SQL populaire écrit en Rust pur.
+
+J’ai conservé le `ExecutorRun_hook`. À l’intérieur du hook, je prenais `QueryDesc.sourceText` (la chaîne SQL brute) et la passais à `sqlparser`.
+
+```rust
+impl QueryAnalyzer {
+    /// Return all UPDATE/DELETE operations that are missing a WHERE clause.
+    pub fn missing_where_operations(&self) -> Vec<Operation> {
+        let mut missing = Vec::new();
+
+        for stmt in &self.statements {
+            match stmt {
+                // Check UPDATE
+                Statement::Update { selection, .. } if selection.is_none() => {
+                    missing.push(Operation::Update);
+                }
+                // Check DELETE
+                Statement::Delete { selection, .. } if selection.is_none() => {
+                    missing.push(Operation::Delete);
+                }
+                _ => {}
+            }
+        }
+        missing
+    }
+}
+```
+
+<QueryPipeline
+  title="Étape 2 : sqlparser dans le hook"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "flawed",
+      steps: ['Extraire sourceText', 'sqlparser le parse à nouveau', 'Construire un AST externe', 'Pas de WHERE : bloquer la requête'],
+    },
+  ]}
+  note={{ at: "Parser", text: "Postgres l’a déjà parsé ici" }}
+/>
+
+### Pourquoi cela a échoué
+
+Le code Rust était propre, mais **sqlparser n’est pas Postgres**.
+
+1.  **Dérive de dialecte :** `sqlparser` est une approximation. Des requêtes Postgres valides (comme des `UPDATE ... FROM` complexes ou une syntaxe de cast spécifique) échouaient souvent à être parsées en Rust, faisant planter l’extension sur du SQL parfaitement valide.
+2.  **Parsing double :** j’obligeais le CPU à parser chaque chaîne de requête deux fois — une fois par Postgres pour l’exécuter, une fois par moi pour la vérifier.
+
+J’ai compris que tant que j’utiliserais un parser externe, je ne serais jamais compatible à 100%.
+
+---
+
+## Étape 3 : utiliser le parser propre de Postgres (logique correcte, mauvaise étape)
+
+Pour résoudre la dérive de dialecte, j’ai remplacé `sqlparser` par `pg_parse_query` — la fonction C exacte que Postgres utilise en interne.
+
+J’étais toujours à la phase **Executor**. J’ai enveloppé la fonction C unsafe avec `PgTryBuilder` pour gérer les panics de manière sûre à travers la frontière FFI.
+
+```rust
+impl QueryAnalyzer {
+    pub fn new(query_string: &str) -> Result<Self, Box<PgSqlErrorCode>> {
+        let c_query = CString::new(query_string)
+            .map_err(|_| Box::new(PgSqlErrorCode::ERRCODE_WARNING))?;
+
+        // Wrap the C call in a try-block to catch Postgres errors
+        PgTryBuilder::new(|| {
+            memcx::current_context(|_mcx| unsafe {
+                // The Source of Truth: Postgres' own parser
+                let raw_list = pg_sys::pg_parse_query(c_query.as_ptr());
+                collect_parsed_statements(raw_list)
+            })
+        })
+        .execute()?
+    }
+}
+```
+
+Cela a réglé la question de la **correction**. Les cas limites comme `DELETE ... USING` ou les CTEs complexes étaient désormais gérés parfaitement, puisque nous utilisions la source de vérité.
+
+**Mais c’était inefficace.**
+
+<QueryPipeline
+  title="Étape 3 : le parser de Postgres, à la mauvaise étape"
+  hooks={[
+    {
+      at: "Executor",
+      name: "ExecutorRun_hook",
+      verdict: "slow",
+      steps: ['Parser la requête à nouveau', 'Vérifier la clause WHERE', 'Bloquer la requête'],
+      result: "Correct, mais chaque requête est parsée deux fois",
+    },
+  ]}
+  note={{ at: "Parser", text: "premier parsing" }}
+/>
+
+Je prenais la chaîne SQL et demandais à Postgres de la parser… juste après que Postgres avait terminé de la parser.
+
+---
+
+## Étape 4 : application au moment du parsing (la voie « correcte »)
+
+J’ai compris qu’il fallait me déplacer vers la « gauche » du pipeline. Je ne devais pas re-parser la chaîne ; je devais observer le travail que Postgres avait déjà fait.
+
+Je suis passé de `ExecutorRun_hook` à `post_parse_analyze_hook`. Ce hook se déclenche après que Postgres a parsé le SQL et vérifié la sémantique (comme l’existence des tables), mais avant que le planner ne s’exécute.
+
+Point crucial : cela nous donne accès à la structure `Query` — l’arbre sémantique de la requête.
+
+### Le hook
+
+La signature du hook est plus propre. Pas besoin d’extraire des chaînes ni de gérer des contextes mémoire pour le parsing. On regarde simplement le pointeur :
+
+```rust
+#[pg_guard]
+unsafe extern "C-unwind" fn pg_strict_post_parse_analyze_hook(
+    pstate: *mut pg_sys::ParseState,
+    query: *mut pg_sys::Query,
+    jstate: *mut pg_sys::JumbleState,
+) {
+    // 1. Run the previous hook (standard chaining pattern)
+    if let Some(prev_hook) = unsafe { PREV_POST_PARSE_ANALYZE_HOOK } {
+        unsafe { prev_hook(pstate, query, jstate) };
+    }
+
+    // 2. Run our check on the prepared Query tree
+    unsafe { check_query_strictness_from_query(query) };
+}
+```
+
+On n’a plus besoin de deviner si une clause WHERE existe en cherchant le mot « WHERE » ou en inspectant les nœuds `RawStmt`. Postgres l’a déjà normalisé dans le `jointree`.
+
+Si `jointree->quals` n’est pas null, il y a un filtre. C’est aussi simple que cela.
+
+```rust
+unsafe fn analyzed_query_operation(query: *mut pg_sys::Query) -> Option<(Operation, bool)> {
+    if query.is_null() {
+        return None;
+    }
+
+    // 1. Check the command type (UPDATE, DELETE, etc.)
+    let command_type = unsafe { (*query).commandType };
+    let operation = match command_type {
+        pg_sys::CmdType::CMD_UPDATE => Operation::Update,
+        pg_sys::CmdType::CMD_DELETE => Operation::Delete,
+        _ => return None,
+    };
+
+    // 2. Check the Join Tree for qualifications (WHERE clause)
+    let jointree = unsafe { (*query).jointree };
+    let has_where = if jointree.is_null() {
+        false
+    } else {
+        // "quals" contains the expression tree for the WHERE clause
+        unsafe { !(*jointree).quals.is_null() }
+    };
+
+    Some((operation, has_where))
+}
+```
+
+Cette approche a un **surcoût de parsing nul**. Elle lit simplement quelques pointeurs dans des structures mémoire qui existent déjà.
+
+### Démo : les CTEs et ce qui compte comme un « WHERE »
+
+Comme la vérification se base sur l’arbre `Query` analysé, elle cherche spécifiquement une qualification de premier niveau (`jointree->quals`) sur le `UPDATE`/`DELETE` réel.
+
+Cela signifie qu’une clause `WHERE` à l’intérieur d’un CTE ne compte **pas**. Un `WHERE ... IN (SELECT ...)` sur l’update compte, lui.
+
+<Picture
+  src={ImgCtesWhere}
+  alt="Sortie psql montrant qu’un UPDATE utilisant des CTEs et WHERE id IN (SELECT ...) réussit, tandis qu’un UPDATE sans WHERE de premier niveau est bloqué même si le CTE comporte une clause WHERE"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<QueryPipeline
+  title="Étape 4 : application au moment du parsing"
+  hooks={[
+    {
+      at: "Analyzer",
+      name: "post_parse_analyze_hook",
+      verdict: "correct",
+      steps: ['Lire l’arbre de la requête', 'Pas de WHERE : bloquer. WHERE : continuer.'],
+      result: "Parsée une seule fois",
+    },
+  ]}
+/>
+
+---
+
+## Étape 5 : configuration via les GUCs
+
+La logique centrale étant solide, il fallait rendre l’extension configurable pour reproduire le comportement de PlanetScale. Les utilisateurs doivent pouvoir activer ou désactiver cela par rôle ou par transaction.
+
+J’ai utilisé **GUC** (Grand Unified Configuration) — le système de configuration natif de Postgres.
+
+### À quoi cela ressemble en pratique (psql)
+
+Commencez par consulter les réglages actuels de l’extension :
+
+<Picture
+  src={ImgConfig}
+  alt="Sortie psql montrant SELECT * FROM pg_strict_config() qui renvoie require_where_on_update=off et require_where_on_delete=off, puis require_where_on_update mis à on et la configuration mise à jour"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Voici l’état des tables que j’ai utilisé pour les exemples ci-dessous (pour que les nombres de lignes de la sortie aient du sens) :
+
+<Picture
+  src={ImgTableState}
+  alt="Sortie psql montrant select count(*) from sessions égal à 300000 et select count(*) from users égal à 100000"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+#### Mode warn
+
+En `warn`, l’extension journalise un avertissement mais laisse l’instruction s’exécuter :
+
+<Picture
+  src={ImgWarnConfig}
+  alt="Sortie psql montrant pg_strict.require_where_on_update et pg_strict.require_where_on_delete mis à warn puis pg_strict_config() consulté avec les deux à warn"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+<Picture
+  src={ImgWarnBehavior}
+  alt="Sortie psql montrant UPDATE users SET status='inactive' et DELETE FROM sessions qui émettent tous deux des avertissements pg_strict sur l’absence de WHERE puis s’exécutent en affectant 100000 et 300000 lignes"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+#### Mode on
+
+En `on`, l’extension bloque les instructions dangereuses avec une erreur :
+
+<Picture
+  src={ImgOnBlocks}
+  alt="Sortie psql montrant pg_strict.require_where_on_update et require_where_on_delete mis à on, puis un UPDATE sans WHERE et un DELETE sans WHERE qui échouent tous deux avec le message pg_strict sur la clause WHERE manquante"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+Et quand on inclut bien un `WHERE`, la requête s’exécute normalement :
+
+<Picture
+  src={ImgValidUpdateWhere}
+  alt="Sortie psql montrant un UPDATE users ... WHERE last_login < now() - interval '180 days' multiligne qui réussit et rapporte UPDATE 99821"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+### Implémentation des GUCs avec pgrx
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, pgrx::PostgresGucEnum)]
+pub enum StrictMode {
+    Off,
+    Warn,
+    On,
+}
+
+static mut REQUIRE_WHERE_ON_UPDATE_MODE: Option<GucSetting<StrictMode>> = None;
+static mut REQUIRE_WHERE_ON_DELETE_MODE: Option<GucSetting<StrictMode>> = None;
+
+pub fn init_gucs() {
+    unsafe {
+        // Define the GUCs so they appear in postgresql.conf / SET commands
+        GucRegistry::define_enum_guc(
+            cstr(b"pg_strict.require_where_on_update\0"),
+            /* ... description ... */
+            &mut REQUIRE_WHERE_ON_UPDATE_MODE,
+            GucContext::Userset,
+            GucFlags::default(),
+        );
+        // ... same for delete ...
+    }
+}
+```
+
+L’extension fonctionne désormais ainsi :
+
+<ModeGrid />
+
+<PgStrictPlayground client:load />
+
+Cela permet des workflows puissants :
+
+- `ALTER ROLE app_user SET pg_strict.require_where_on_delete = 'on'` (Sécurité pour les apps)
+- `SET LOCAL pg_strict.require_where_on_delete = 'off'` (Dérogation pour des migrations spécifiques)
+
+Voici le pattern de « dérogation pour une transaction » en action :
+
+<Picture
+  src={ImgTxnSetLocalOff}
+  alt="Sortie psql montrant BEGIN, SET LOCAL pg_strict.require_where_on_delete='off', DELETE FROM sessions autorisé dans la transaction, puis ROLLBACK"
+  inferSize
+  formats={["avif", "webp"]}
+/>
+
+---
+
+## Architecture finale
+
+L’architecture est volontairement simple :
+
+- **lib.rs** : point d’entrée.
+- **guc.rs** : gère la configuration.
+- **hooks.rs** : le `post_parse_analyze_hook` qui lit l’arbre `Query`.
+- **analyzer.rs** : contient les wrappers sûrs autour des internes de Postgres (servi surtout à tester la logique en tests unitaires sans lancer une base complète).
+
+<ExtensionMap />
+
+---
+
+## Installer `pg_strict`
+
+Si vous voulez essayer l’extension vous-même, voici les voies d’installation les plus rapides.
+
+### Option 1 : binaires précompilés (recommandée)
+
+Des binaires précompilés sont disponibles pour **Linux (x86_64)** sur la page GitHub Releases de `pg_strict`. Téléchargez l’archive correspondant à votre version majeure de PostgreSQL, décompressez-la, puis copiez les fichiers de l’extension dans les répertoires d’extensions de Postgres :
+
+```bash
+# PostgreSQL 15 (example)
+wget https://github.com/spa5k/pg_strict/releases/download/v1.0.1/pg_strict-1.0.0-pg15-linux-x86_64.tar.gz
+tar -xzf pg_strict-1.0.0-pg15-linux-x86_64.tar.gz
+
+sudo cp pg_strict.so "$(pg_config --libdir)/"
+sudo cp pg_strict.control "$(pg_config --sharedir)/extension/"
+sudo cp pg_strict--*.sql "$(pg_config --sharedir)/extension/"
+```
+
+Puis on l’active dans la base de données :
+
+```sql
+CREATE EXTENSION pg_strict;
+```
+
+### Option 2 : compiler depuis les sources
+
+Prérequis :
+
+- Une toolchain nightly de Rust
+- `cargo-pgrx` (le README utilise `0.16.1`)
+- Les dépendances de compilation standard de PostgreSQL (dont `libclang`)
+
+Compilation :
+
+```bash
+cargo install cargo-pgrx --version 0.16.1 --locked
+cargo pgrx init
+
+# pick one: pg13 / pg14 / pg15 / pg16 / pg17 / pg18
+cargo build --no-default-features --features pg15
+```
+
+Sur macOS, il peut falloir :
+
+```bash
+export BINDGEN_EXTRA_CLANG_ARGS="-isystem $(xcrun --sdk macosx --show-sdk-path)/usr/include"
+```
+
+Installation de l’extension compilée :
+
+```bash
+PG_LIB="$(pg_config --libdir)"
+PG_SHARE="$(pg_config --sharedir)"
+
+# Linux
+sudo cp target/debug/libpg_strict.so "$PG_LIB/"
+
+# macOS
+sudo cp target/debug/libpg_strict.dylib "$PG_LIB/"
+
+sudo cp pg_strict.control "$PG_SHARE/extension/"
+sudo cp pg_strict--*.sql "$PG_SHARE/extension/"
+```
+
+Activation :
+
+```sql
+CREATE EXTENSION pg_strict;
+```
+
+### Vérification
+
+```sql
+SELECT * FROM pg_extension WHERE extname = 'pg_strict';
+SELECT pg_strict_version();
+SELECT * FROM pg_strict_config();
+```
+
+## Ce que je ferais différemment la prochaine fois
+
+- **Se fier au parser interne immédiatement :** tout autre parser est un impôt de compatibilité.
+- **Choisir le hook selon la forme des données :** si vous avez besoin de comprendre l’intention de la requête, choisissez `parse/analyze`. Si vous n’avez besoin que de statistiques d’exécution, partez sur `Executor`.
+- **Échouer en mode fermé :** si vous ne pouvez ni parser ni analyser, bloquez la requête.
+
+## Si vous construisez votre propre extension
+
+Voici la check-list distillée que je suis désormais :
+
+1.  Choisir le hook selon les _données dont vous avez besoin_, pas selon la commodité.
+2.  Utiliser le parser propre de Postgres au lieu de re-parser le texte SQL.
+3.  Garder le code unsafe minuscule et local.
+4.  Utiliser les GUCs pour que votre extension se sente native.
+5.  Construire les tests autour de SQL du monde réel (CTEs, Joins, RETURNING), pas seulement d’exemples de jouet.
+6.  PGRX propose beaucoup de documentation et d’exemples excellents pour démarrer, avec tous les hooks et fonctions nécessaires pour construire votre extension.
+
+C’est toute l’histoire. `pg_strict` est volontairement petit, mais le chemin pour y arriver m’a appris comment Postgres fonctionne réellement sous le capot. Si vous écrivez votre propre extension, commencez là où je suis arrivé.
+
+---
+
+## GitHub
+
+<GitHubRepoCard
+  repo="spa5k/pg_strict"
+  title="spa5k/pg_strict"
+  description="Une couche de rigueur pour Postgres qui bloque les UPDATE/DELETE sans clause WHERE."
+/>
+
+Si cette extension aide votre équipe à éviter des updates ou des deletes accidentels sur des tables entières, une étoile GitHub aide beaucoup.
+
+## Référence
+
+[Documentation de pg_strict de PlanetScale](https://planetscale.com/docs/postgres/extensions/pg_strict)

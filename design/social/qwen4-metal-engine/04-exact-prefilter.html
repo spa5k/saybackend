@@ -1,0 +1,38 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>04-exact-prefilter</title>
+<link rel="stylesheet" href="social.css" />
+<body class="wide h675">
+<svg width="0" height="0" style="position: absolute"><defs>
+  <filter id="marker" x="-6%" y="-6%" width="112%" height="112%" color-interpolation-filters="sRGB">
+    <feTurbulence type="fractalNoise" baseFrequency=".8" numOctaves="2" seed="3" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.15" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".1" numOctaves="2" seed="8" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="rule" x="-2%" y="-2%" width="104%" height="104%">
+    <feTurbulence type="fractalNoise" baseFrequency=".06" numOctaves="2" seed="5" result="w" />
+    <feDisplacementMap in="SourceGraphic" in2="w" scale="1.6" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <filter id="pline" x="-3%" y="-10%" width="106%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency=".7" numOctaves="2" seed="2" result="g" />
+    <feColorMatrix in="g" type="luminanceToAlpha" result="a" />
+    <feComposite in="SourceGraphic" in2="a" operator="arithmetic" k1="0" k2="1" k3="-.1" k4="0" result="i" />
+    <feTurbulence type="fractalNoise" baseFrequency=".05" numOctaves="2" seed="6" result="w" />
+    <feDisplacementMap in="i" in2="w" scale="1.4" xChannelSelector="R" yChannelSelector="G" />
+  </filter>
+  <pattern id="plus" width="44" height="44" patternUnits="userSpaceOnUse">
+    <path d="M22 18v8M18 22h8" stroke="#141413" stroke-opacity=".13" fill="none" />
+  </pattern>
+  <marker id="pa" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M1 1L9 5L1 9" fill="none" stroke="#141413" stroke-width="1.6" stroke-linecap="round" />
+  </marker>
+</defs></svg>
+<svg class="paper" viewBox="0 0 1200 675"><rect width="1200" height="675" fill="url(#plus)" /></svg>
+<div class="brand"><svg viewBox="2 2 44 44"><path fill="#141413" d="M6 6 43 3 42.78 11.66 18.24 13.38 18.66 19.36 42.62 17.69 42 42 5 45 5.22 36.34 29.76 34.62 29.34 28.64 5.38 30.31Z" /></svg>SayBackend</div>
+<h1><b>Picking 512 blocks out of 62,000</b> without scoring them all, and still getting <span class="circled">exactly<svg viewBox="0 0 200 100" preserveAspectRatio="none"><path d="M12 56C6 26 44 7 104 8C162 9 196 26 193 54C190 82 148 95 94 93C42 91 9 78 9 50C9 32 24 17 52 11" /></svg></span> the same 512</h1>
+<svg class="art" viewBox="0 0 1056 300"><rect class="m" x="0" y="36" width="880" height="30" fill="#c8c4b2" /><text x="0" y="26" text-anchor="start" style="font-size: 18px"><tspan class="num" style="font-size: 27px">62,071</tspan>  blocks to score for one token, in one attention layer</text><text x="0" y="88" text-anchor="start" class="dim" style="font-size: 15px">first pass: an 8-bit copy of each key (128 bytes, not 512) gives a lower and an upper bound</text><rect class="m" x="0" y="132" width="31.65794010085225" height="30" fill="#f1cd80" /><rect x="0" y="132" width="31.65794010085225" height="30" fill="none" stroke="#141413" stroke-width="1.6" /><text x="0" y="122" text-anchor="start" style="font-size: 18px"><tspan class="num" style="font-size: 27px">2,233</tspan>  blocks whose bounds overlap the cut-off (3.6%)</text><text x="47.65794010085225" y="153" text-anchor="start" class="dim" style="font-size: 15px">second pass: the exact 32-bit score, same arithmetic as a full scan</text><rect class="m" x="0" y="228" width="7.25878429540365" height="30" fill="#93b2f2" /><rect x="0" y="228" width="7.25878429540365" height="30" fill="none" stroke="#141413" stroke-width="1.6" /><text x="0" y="218" text-anchor="start" style="font-size: 18px"><tspan class="num" style="font-size: 27px">512</tspan>  blocks selected</text><text x="23.25878429540365" y="249" text-anchor="start" class="dim" style="font-size: 15px">the same 512 as scoring all 62,071: 0 mismatches in 75,000 checks</text><text x="906" y="44" class="hand" text-anchor="start" transform="rotate(-3 906 44)">bars are</text><text x="906" y="74" class="hand" text-anchor="start" transform="rotate(-3 906 74)">to scale</text><text x="600" y="252" class="hand" text-anchor="start" transform="rotate(-2 600 252)">exact, not approximate</text></svg>
+<div class="topic"><svg viewBox="0 0 20 20"><rect x="2" y="2" width="16" height="16" fill="#93b2f2" filter="url(#marker)" /></svg>AI</div>
+<div class="sign">— Kamran</div>
+</body>
