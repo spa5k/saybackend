@@ -6,7 +6,12 @@ import {
   getPostForLocale,
   postTranslationLocales,
 } from '@/lib/content'
-import { LOCALE_META, localizedBlogIndexHref, isLocale } from '@/lib/i18n'
+import {
+  LOCALE_META,
+  STRINGS,
+  isLocale,
+  localizedBlogIndexHref,
+} from '@/lib/i18n'
 import type { UiLocale } from '@/lib/i18n'
 import {
   blogAlternates,
@@ -46,7 +51,9 @@ export const Route = createFileRoute('/$locale/blog/$slug')({
   },
   head: ({ loaderData }) => {
     if (!loaderData) return {}
-    const localizedPath = `/${loaderData.locale}/blog/${loaderData.slug}`
+    const locale = loaderData.locale
+    const t = STRINGS[locale]
+    const localizedPath = `/${locale}/blog/${loaderData.slug}`
     const englishUrl = `${SITE.origin}/blog/${loaderData.slug}/`
     // Untranslated pages borrow the English body, so their canonical is the
     // English original; translated pages are canonical themselves.
@@ -97,13 +104,17 @@ export const Route = createFileRoute('/$locale/blog/$slug')({
             dateModified: toIsoDateTime(loaderData.updated ?? loaderData.date),
             description: loaderData.description,
             mainEntityOfPage: { '@type': 'WebPage', '@id': url },
-            inLanguage: LOCALE_META[loaderData.locale].htmlLang,
+            // Untranslated pages serve the English body, so the schema must
+            // describe the English article the canonical points at.
+            inLanguage: loaderData.untranslated
+              ? 'en'
+              : LOCALE_META[loaderData.locale].htmlLang,
             about: articleTags,
             keywords: articleTags.join(', '),
           },
           breadcrumb([
-            { name: 'Home', path: '/' },
-            { name: 'Blog', path: localizedBlogIndexHref(loaderData.locale) },
+            { name: t.home, path: '/' },
+            { name: t.blogCrumb, path: localizedBlogIndexHref(locale) },
             { name: loaderData.title },
           ]),
           ...(loaderData.faqs?.length

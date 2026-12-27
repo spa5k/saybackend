@@ -74,6 +74,8 @@ const en = {
   blogDescription:
     'Technical articles on backend development, DevOps, PostgreSQL, Docker, and system architecture from a senior engineer.',
   language: 'Language',
+  home: 'Home',
+  blogCrumb: 'Blog',
   collectionName: 'Backend Engineering Blog',
   by: 'by',
 }
@@ -102,6 +104,8 @@ export const STRINGS: Record<UiLocale, Strings> = {
     blogDescription:
       'Artículos técnicos sobre desarrollo backend, DevOps, PostgreSQL, Docker y arquitectura de sistemas, escritos por un ingeniero senior.',
     language: 'Idioma',
+    home: 'Inicio',
+    blogCrumb: 'Blog',
     collectionName: 'Blog de Ingeniería de Backend',
     by: 'por',
   },
@@ -125,6 +129,8 @@ export const STRINGS: Record<UiLocale, Strings> = {
     blogDescription:
       'Artigos técnicos sobre desenvolvimento backend, DevOps, PostgreSQL, Docker e arquitetura de sistemas, escritos por um engenheiro sênior.',
     language: 'Idioma',
+    home: 'Início',
+    blogCrumb: 'Blog',
     collectionName: 'Blog de Engenharia de Backend',
     by: 'por',
   },
@@ -147,6 +153,8 @@ export const STRINGS: Record<UiLocale, Strings> = {
     blogDescription:
       'Articles techniques sur le développement backend, DevOps, PostgreSQL, Docker et l’architecture système, par un ingénieur senior.',
     language: 'Langue',
+    home: 'Accueil',
+    blogCrumb: 'Blog',
     collectionName: 'Blog d’Ingénierie Backend',
     by: 'par',
   },
@@ -169,6 +177,8 @@ export const STRINGS: Record<UiLocale, Strings> = {
     blogDescription:
       'バックエンド開発、DevOps、PostgreSQL、Docker、システムアーキテクチャに関する技術記事。シニアエンジニアが執筆しています。',
     language: '言語',
+    home: 'ホーム',
+    blogCrumb: 'ブログ',
     collectionName: 'バックエンドエンジニアリングブログ',
     by: '著者',
   },

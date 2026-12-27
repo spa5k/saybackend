@@ -29,8 +29,8 @@ export const Route = createFileRoute('/$locale/blog/')({
         inLanguage: LOCALE_META[locale].htmlLang,
         isPartOf: { '@type': 'WebSite', '@id': `${SITE.origin}/#website` },
         breadcrumb: breadcrumb([
-          { name: 'Home', path: '/' },
-          { name: 'Blog', path: `/${locale}/blog/` },
+          { name: t.home, path: '/' },
+          { name: t.blogCrumb, path: `/${locale}/blog/` },
         ]),
       },
     })
