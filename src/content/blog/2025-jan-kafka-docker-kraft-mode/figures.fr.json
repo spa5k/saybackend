@@ -1,0 +1,14 @@
+{
+  "The same cluster, with ZooKeeper and in KRaft mode": "Le même cluster, avec ZooKeeper et en mode KRaft",
+  "ZooKeeper node": "nœud ZooKeeper",
+  "Kafka controller": "contrôleur Kafka",
+  "Kafka broker": "broker Kafka",
+  "On the left, a Kafka cluster with ZooKeeper: three ZooKeeper nodes hold the metadata for three Kafka brokers. On the right, KRaft mode: three Kafka controllers form a Raft quorum and hold the metadata for three Kafka brokers. There is no separate ZooKeeper system.": "À gauche, un cluster Kafka avec ZooKeeper : trois nœuds ZooKeeper conservent les métadonnées de trois brokers Kafka. À droite, le mode KRaft : trois contrôleurs Kafka forment un quorum Raft et conservent les métadonnées de trois brokers Kafka. Il n’y a pas de système ZooKeeper séparé.",
+  "With ZooKeeper": "Avec ZooKeeper",
+  "ZooKeeper ensemble": "ensemble ZooKeeper",
+  "Kafka brokers": "brokers Kafka",
+  "KRaft mode": "Mode KRaft",
+  "controller quorum (Raft)": "quorum de contrôleurs (Raft)",
+  "a second system\nto run": "un système\nde plus",
+  "all\nKafka": "tout est\nKafka"
+}

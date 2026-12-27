@@ -114,13 +114,13 @@ L'adaptateur construisait un `[]any` contenant des valeurs `slog.Attr` et appela
 Nous sommes passés à `Logger.LogAttrs` et avons réutilisé un tampon `[]slog.Attr` de taille limitée. Le handler reçoit toujours des valeurs `slog.Attr` normales, mais l'adaptateur ne boxe plus chacune en `any`.
 
 <BeforeAfterBars
-  title="slog writes"
+  title="Écritures slog"
   unit="ns/op"
   data={[
-    { label: "Small write", before: 1079, after: 628 },
-    { label: "Medium write", before: 2153, after: 1246 },
+    { label: "Petite écriture", before: 1079, after: 628 },
+    { label: "Écriture moyenne", before: 2153, after: 1246 },
   ]}
-  caption="Allocations: 7 → 1 for the small write, 18 → 1 for the medium write. Bytes: 336 → 48 and 1,297 → 480."
+  caption="Allocations : 7 → 1 pour la petite écriture, 18 → 1 pour l'écriture moyenne. Octets : 336 → 48 et 1,297 → 480."
 />
 
 Les nombres d'allocations se sont reproduits exactement lors des runs de revue ultérieurs. Les timings variaient selon la version de Go et l'état de la machine, donc le résultat durable important est le travail d'allocation supprimé.
@@ -136,11 +136,11 @@ Le chemin de requête était différent. Le middleware avait déjà normalisé s
 Nous avons ajouté un chemin rapide interne en lecture seule qui réutilise des maps déjà valides. La fonction publique fait toujours des copies isolées.
 
 <ShareBars
-  title="Operation finish with policies"
+  title="Fin d'une opération avec politiques"
   rows={[
-    { label: "Time", before: 881, after: 597, unit: "ns" },
+    { label: "Temps", before: 881, after: 597, unit: "ns" },
     { label: "Allocations", before: 17, after: 9 },
-    { label: "Bytes", before: 2352, after: 976, unit: "B" },
+    { label: "Octets", before: 2352, after: 976, unit: "B" },
   ]}
 />
 
@@ -165,15 +165,15 @@ La finalisation d'opération normalisait auparavant la map complète des politiq
 Le nouveau chemin normalise le domaine demandé et effectue une seule recherche dans la map. Il conserve les mêmes règles d'alias et de valeurs invalides.
 
 <BeforeAfterBars
-  title="Policy lookup"
+  title="Recherche de politique"
   unit="ns/op"
   data={[
-    { label: "1 policy", before: 407, after: 376 },
-    { label: "16 policies", before: 591, after: 387 },
-    { label: "128 policies", before: 1842, after: 395 },
+    { label: "1 politique", before: 407, after: 376 },
+    { label: "16 politiques", before: 591, after: 387 },
+    { label: "128 politiques", before: 1842, after: 395 },
   ]}
-  notes={{ "128 policies": "flat now" }}
-  caption="7% faster with 1 policy, 34% with 16 policies, and 79% with 128 policies."
+  notes={{ "128 politiques": "constant désormais" }}
+  caption="7 % plus rapide avec 1 politique, 34 % avec 16 politiques et 79 % avec 128 politiques."
 />
 
 L'important est la forme du résultat. La finalisation est maintenant effectivement en temps constant quand la map de politiques grandit.
@@ -209,11 +209,11 @@ Le remplacer par la source `math/rand/v2` de la bibliothèque standard a changé
   title="Sampler"
   unit="ns/op"
   data={[
-    { label: "Parallel", before: 42, after: 1.3 },
-    { label: "Serial", before: 3.12, after: 6.66 },
+    { label: "Parallèle", before: 42, after: 1.3 },
+    { label: "Série", before: 3.12, after: 6.66 },
   ]}
-  notes={{ Serial: "slower:\naccepted" }}
-  caption="Parallel: more than 30× faster. Serial: about 2.1× slower."
+  notes={{ "Série": "plus lent :\naccepté" }}
+  caption="Parallèle : plus de 30× plus rapide. Série : environ 2.1× plus lent."
 />
 
 Nous avons accepté la régression du microbenchmark série parce que le middleware de requête est concurrent et que l'état atomique partagé était la limite de montée en charge. Une alternative à seuil entier améliorait le nouveau chemin de moins de 3%, donc nous avons rejeté ce code supplémentaire.
@@ -234,24 +234,24 @@ Une écriture de log filtrée est un appel que le logger ignore parce que son ni
 
 <BeforeAfterBars
   bleed
-  title="Filtered log writes, medium event"
+  title="Écritures de log filtrées, événement moyen"
   unit="ns/op"
   data={[
     { label: "slog", before: 163, after: 3.39 },
     { label: "zap", before: 354, after: 24.3 },
     { label: "zerolog", before: 237, after: 3.07 },
   ]}
-  notes={{ zerolog: "the headline\nnumber" }}
-  caption="The zerolog path uses 0 B and 0 allocations. A zerolog Warn write that is not filtered went from 271 ns to 157 ns, 42% faster."
+  notes={{ zerolog: "le chiffre\nphare" }}
+  caption="Le chemin zerolog utilise 0 B et 0 allocation. Une écriture Warn de zerolog non filtrée est passée de 271 ns à 157 ns, soit 42 % plus rapide."
   card={{
-    title: "Most of the gain is skipped work",
-    body: "Adapters check the filter before they convert fields.",
+    title: "L'essentiel du gain est du travail évité",
+    body: "Les adaptateurs vérifient le filtre avant de convertir les champs.",
   }}
 />
 
 Le travail sur `zerolog` a aussi corrigé un problème de justesse. L'adaptateur créait un événement Info inutilisé avant de créer le vrai événement. Cet événement supplémentaire consommait une décision d'échantillonnage. Le supprimer a amélioré la vitesse et rétabli une décision par événement émis.
 
-<NumberBand value="77×" note="most of the gain is skipped work">
+<NumberBand value="77×" note="l'essentiel du gain est du travail évité">
   Une écriture de log filtrée retourne maintenant presque immédiatement.
 </NumberBand>
 

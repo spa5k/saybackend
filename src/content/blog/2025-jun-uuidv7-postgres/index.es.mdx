@@ -80,7 +80,7 @@ Antes de entrar en las implementaciones, conviene entender qué hace especial a 
 
 <SegmentBar
   bleed
-  title="UUIDv7 layout (128 bits)"
+  title="Estructura de un UUIDv7 (128 bits)"
   segments={[
     { label: "unix_ts_ms", size: 48, mark: "blue" },
     { label: "ver", size: 4, mark: "rose" },
@@ -220,13 +220,13 @@ Esta implementación construye el UUID desde cero:
 
 <BlockRows
   stacked
-  title="The steps of each implementation"
-  description="Four ways to make a UUIDv7. Native uuidv7 on PostgreSQL 18: C-level processing, 12-bit sub-millisecond precision, then a monotonicity check. Functions 1 and 2: generate a UUIDv4, extract the timestamp, overlay it on the first 48 bits, set the version bits to 7. Function 3: extract the timestamp, split it into integer and fraction, build the UUID from the parts."
+  title="Los pasos de cada implementación"
+  description="Cuatro formas de crear un UUIDv7. uuidv7 nativo en PostgreSQL 18: procesamiento a nivel de C, precisión sub-milisegundo de 12 bits y después una comprobación de monotonicidad. Funciones 1 y 2: generar un UUIDv4, extraer el timestamp, superponerlo en los primeros 48 bits y poner los bits de versión en 7. Función 3: extraer el timestamp, dividirlo en entero y fracción, y construir el UUID con las partes."
   rows={[
-    { label: "Native uuidv7() on PostgreSQL 18", blocks: [{ text: "C-level processing", mark: "sage" }, { text: "12-bit sub-ms precision", mark: "sage" }, { text: "ensure monotonicity", mark: "sage" }] },
-    { label: "Function 1: PL/pgSQL overlay", blocks: [{ text: "generate a UUIDv4", mark: "blue" }, { text: "extract the timestamp", mark: "blue" }, { text: "overlay on 48 bits", mark: "blue" }, { text: "set version bits to 7", mark: "blue" }] },
-    { label: "Function 2: pure SQL", blocks: [{ text: "generate a UUIDv4", mark: "lilac" }, { text: "extract the timestamp", mark: "lilac" }, { text: "overlay on 48 bits", mark: "lilac" }, { text: "set version bits to 7", mark: "lilac" }] },
-    { label: "Function 3: sub-millisecond", blocks: [{ text: "extract the timestamp", mark: "amber" }, { text: "split whole and fraction", mark: "amber" }, { text: "join the parts", mark: "amber" }] },
+    { label: "uuidv7() nativo en PostgreSQL 18", blocks: [{ text: "proceso a nivel de C", mark: "sage" }, { text: "precisión sub-ms, 12 bits", mark: "sage" }, { text: "asegurar monotonicidad", mark: "sage" }] },
+    { label: "Función 1: superposición en PL/pgSQL", blocks: [{ text: "generar un UUIDv4", mark: "blue" }, { text: "extraer el timestamp", mark: "blue" }, { text: "superponer en 48 bits", mark: "blue" }, { text: "bits de versión a 7", mark: "blue" }] },
+    { label: "Función 2: SQL puro", blocks: [{ text: "generar un UUIDv4", mark: "lilac" }, { text: "extraer el timestamp", mark: "lilac" }, { text: "superponer en 48 bits", mark: "lilac" }, { text: "bits de versión a 7", mark: "lilac" }] },
+    { label: "Función 3: sub-milisegundo", blocks: [{ text: "extraer el timestamp", mark: "amber" }, { text: "separar entero y fracción", mark: "amber" }, { text: "unir las partes", mark: "amber" }] },
   ]}
 />
 
@@ -235,12 +235,12 @@ Esta implementación construye el UUID desde cero:
 Para entender mejor cómo funcionan las Funciones 1 y 2, aquí hay una representación visual del proceso de manipulación de bits:
 
 <StepStrings
-  title="From a UUIDv4 to a UUIDv7"
+  title="De un UUIDv4 a un UUIDv7"
   steps={[
-    { label: "Original UUIDv4", text: "RRRRRRRR-RRRR-4RRR-VARR-RRRRRRRRRRRR" },
-    { label: "After the timestamp overlay", text: "[TTTTTTTT-TTTT]-4RRR-VARR-RRRRRRRRRRRR" },
-    { label: "Set bit 52 (version bit 1)", text: "TTTTTTTT-TTTT-[5]RRR-VARR-RRRRRRRRRRRR" },
-    { label: "Set bit 53 (version bit 2): final UUIDv7", text: "TTTTTTTT-TTTT-[7]RRR-VARR-RRRRRRRRRRRR" },
+    { label: "UUIDv4 original", text: "RRRRRRRR-RRRR-4RRR-VARR-RRRRRRRRRRRR" },
+    { label: "Tras superponer el timestamp", text: "[TTTTTTTT-TTTT]-4RRR-VARR-RRRRRRRRRRRR" },
+    { label: "Poner el bit 52 (bit de versión 1)", text: "TTTTTTTT-TTTT-[5]RRR-VARR-RRRRRRRRRRRR" },
+    { label: "Poner el bit 53 (bit de versión 2): UUIDv7 final", text: "TTTTTTTT-TTTT-[7]RRR-VARR-RRRRRRRRRRRR" },
   ]}
 />
 
@@ -268,7 +268,7 @@ Si se quiere reproducir todo en local, la suite de benchmarks completa (código 
 <GitHubRepoCard
   repo="spa5k/uuidv7-postgres-benchmark"
   title="spa5k/uuidv7-postgres-benchmark"
-  description="Benchmark suite and methodology used for the UUIDv7 numbers in this post."
+  description="Suite de benchmarks y metodología usadas para los números de UUIDv7 de este post."
 />
 
 ### Resultados completos de los benchmarks
@@ -278,8 +278,8 @@ Basado en benchmarking de grado profesional con **10 ejecuciones × 100,000 iter
 #### Rendimiento en un solo hilo
 
 <PairedDots
-  title="Average time for one ID, single thread"
-  unit="μs, lower is better"
+  title="Tiempo medio por ID, un solo hilo"
+  unit="μs, menos es mejor"
   aLabel="PostgreSQL 17"
   bLabel="PostgreSQL 18"
   rows={[
@@ -316,24 +316,24 @@ Basado en benchmarking de grado profesional con **10 ejecuciones × 100,000 iter
 Una preocupación con los UUID es la probabilidad de colisión. Así se comparan nuestras implementaciones:
 
 <LineFigure
-  title="Collision probability in one millisecond"
-  description="Collision probability against IDs generated in one millisecond, on log scales. With 74 random bits the probability stays below 1 in a quadrillion up to about 4,000 IDs per millisecond. With 62 random bits it stays below that level up to about 70 IDs per millisecond."
+  title="Probabilidad de colisión en un milisegundo"
+  description="Probabilidad de colisión según los IDs generados en un milisegundo, en escalas logarítmicas. Con 74 bits aleatorios, la probabilidad se mantiene por debajo de 1 entre mil billones hasta unos 4,000 IDs por milisegundo. Con 62 bits aleatorios, se mantiene por debajo de ese nivel hasta unos 70 IDs por milisegundo."
   xScale="log"
   yScale="log"
   series={[
-    { name: "Functions 1 and 2 (74 random bits)", mark: "blue", points: [[1, 2.65e-23], [10, 2.65e-21], [100, 2.65e-19], [1000, 2.65e-17], [10000, 2.65e-15], [100000, 2.65e-13], [1000000, 2.65e-11], [10000000, 2.65e-09], [100000000, 2.65e-07], [1000000000, 2.65e-05]] },
-    { name: "Function 3 (62 random bits)", mark: "rose", points: [[1, 1.08e-19], [10, 1.08e-17], [100, 1.08e-15], [1000, 1.08e-13], [10000, 1.08e-11], [100000, 1.08e-09], [1000000, 1.08e-07], [10000000, 1.08e-05], [100000000, 0.00108], [1000000000, 0.108]] },
+    { name: "Funciones 1 y 2 (74 bits aleatorios)", mark: "blue", points: [[1, 2.65e-23], [10, 2.65e-21], [100, 2.65e-19], [1000, 2.65e-17], [10000, 2.65e-15], [100000, 2.65e-13], [1000000, 2.65e-11], [10000000, 2.65e-09], [100000000, 2.65e-07], [1000000000, 2.65e-05]] },
+    { name: "Función 3 (62 bits aleatorios)", mark: "rose", points: [[1, 1.08e-19], [10, 1.08e-17], [100, 1.08e-15], [1000, 1.08e-13], [10000, 1.08e-11], [100000, 1.08e-09], [1000000, 1.08e-07], [10000000, 1.08e-05], [100000000, 0.00108], [1000000000, 0.108]] },
   ]}
   xTicks={[1, 1000, 1000000, 1000000000]}
   yTicks={[1e-21, 1e-15, 1e-9, 1e-3]}
   xFormat={(value) => ({ 1: "1", 1000: "1k", 1000000: "1M", 1000000000: "1B" })[value]}
   yFormat={(value) => ({ "-21": "10⁻²¹", "-15": "10⁻¹⁵", "-9": "10⁻⁹", "-3": "10⁻³" })[Math.round(Math.log10(value))]}
-  xLabel="IDs generated in one millisecond"
+  xLabel="IDs generados en un milisegundo"
   references={[
-    { y: 1e-15, label: "1 in a quadrillion" },
-    { y: 1e-9, label: "1 in a billion" },
+    { y: 1e-15, label: "1 entre 10¹⁵" },
+    { y: 1e-9, label: "1 entre 10⁹" },
   ]}
-  caption="Birthday approximation: p ≈ n² / 2^(bits + 1), for n IDs that share one millisecond."
+  caption="Aproximación del cumpleaños: p ≈ n² / 2^(bits + 1), para n IDs que comparten un milisegundo."
 />
 
 Conclusiones clave:
@@ -470,23 +470,23 @@ Nuestros benchmarks de grado profesional con **10 ejecuciones × 100,000 iteraci
 #### Clasificación de rendimiento
 
 <RankBars
-  title="Average time for one ID"
-  unit="μs, lower is better"
+  title="Tiempo medio por ID"
+  unit="μs, menos es mejor"
   rows={rankingData.performance_rankings.map((row) => ({
     label: row.implementation.replace(/^\w+ \(|\)$/g, ""),
     value: row.avgTime,
     mark: row.implementation.startsWith("UUIDv7") ? "lilac" : "sand",
-    note: row.implementation.includes("native") ? "near parity" : undefined,
+    note: row.implementation.includes("native") ? "casi igual" : undefined,
   }))}
   legend={[
     { label: "UUIDv7", mark: "lilac" },
-    { label: "Other", mark: "sand" },
+    { label: "Otros", mark: "sand" },
   ]}
 />
 
 <RankBars
-  title="Throughput"
-  unit="IDs per second, higher is better"
+  title="Rendimiento"
+  unit="IDs por segundo, más es mejor"
   rows={rankingData.performance_rankings.map((row) => ({
     label: row.implementation.replace(/^\w+ \(|\)$/g, ""),
     value: row.throughput,
@@ -509,15 +509,15 @@ Entender las diferencias arquitectónicas ayuda a explicar las características 
 
 <BlockRows
   stacked
-  title="The ID family"
-  description="Six ID types and their main traits. UUIDv4: pure random, no time information, native to PostgreSQL. UUIDv7 in PL/pgSQL: overlay method, best single-thread, readable code. UUIDv7 in pure SQL: bit operations, no PL/pgSQL overhead, balanced performance. UUIDv7 sub-millisecond: custom precision, manual construction, best time ordering. ULID: Base32 encoded, human readable, lexicographic sort, compact storage. TypeID: prefixed identifiers, type safety, based on UUIDv7, self-documenting."
+  title="La familia de IDs"
+  description="Seis tipos de ID y sus rasgos principales. UUIDv4: totalmente aleatorio, sin información de tiempo, nativo de PostgreSQL. UUIDv7 en PL/pgSQL: método de superposición, el mejor en un solo hilo, código legible. UUIDv7 en SQL puro: operaciones de bits, sin sobrecarga de PL/pgSQL, rendimiento equilibrado. UUIDv7 sub-milisegundo: precisión personalizada, construcción manual, el mejor orden temporal. ULID: codificado en Base32, legible para humanos, orden lexicográfico, almacenamiento compacto. TypeID: identificadores con prefijo, seguridad de tipos, basado en UUIDv7, autodocumentado."
   rows={[
-    { label: "UUIDv4 (baseline)", blocks: [{ text: "pure random", mark: "sand" }, { text: "no time information", mark: "sand" }, { text: "PostgreSQL native", mark: "sand" }] },
-    { label: "UUIDv7, PL/pgSQL", blocks: [{ text: "overlay method", mark: "blue" }, { text: "best single-thread", mark: "blue" }, { text: "readable code", mark: "blue" }] },
-    { label: "UUIDv7, pure SQL", blocks: [{ text: "bit operations", mark: "lilac" }, { text: "no PL/pgSQL overhead", mark: "lilac" }, { text: "balanced performance", mark: "lilac" }] },
-    { label: "UUIDv7, sub-millisecond", blocks: [{ text: "custom precision", mark: "amber" }, { text: "manual construction", mark: "amber" }, { text: "best time ordering", mark: "amber" }] },
-    { label: "ULID", blocks: [{ text: "Base32 encoded", mark: "rose" }, { text: "human readable", mark: "rose" }, { text: "lexicographic sort", mark: "rose" }, { text: "compact storage", mark: "rose" }] },
-    { label: "TypeID", blocks: [{ text: "prefixed identifiers", mark: "sage" }, { text: "type safety", mark: "sage" }, { text: "based on UUIDv7", mark: "sage" }, { text: "self-documenting", mark: "sage" }] },
+    { label: "UUIDv4 (referencia)", blocks: [{ text: "totalmente aleatorio", mark: "sand" }, { text: "sin datos de tiempo", mark: "sand" }, { text: "nativo de PostgreSQL", mark: "sand" }] },
+    { label: "UUIDv7, PL/pgSQL", blocks: [{ text: "método de superposición", mark: "blue" }, { text: "el mejor en un hilo", mark: "blue" }, { text: "código legible", mark: "blue" }] },
+    { label: "UUIDv7, SQL puro", blocks: [{ text: "operaciones de bits", mark: "lilac" }, { text: "sin coste de PL/pgSQL", mark: "lilac" }, { text: "rendimiento equilibrado", mark: "lilac" }] },
+    { label: "UUIDv7, sub-milisegundo", blocks: [{ text: "precisión personalizada", mark: "amber" }, { text: "construcción manual", mark: "amber" }, { text: "mejor orden temporal", mark: "amber" }] },
+    { label: "ULID", blocks: [{ text: "codificado en Base32", mark: "rose" }, { text: "legible para humanos", mark: "rose" }, { text: "orden lexicográfico", mark: "rose" }, { text: "guardado compacto", mark: "rose" }] },
+    { label: "TypeID", blocks: [{ text: "IDs con prefijo", mark: "sage" }, { text: "seguridad de tipos", mark: "sage" }, { text: "basado en UUIDv7", mark: "sage" }, { text: "autodocumentado", mark: "sage" }] },
   ]}
 />
 
@@ -536,7 +536,7 @@ El diagrama de arquitectura revela por qué algunas implementaciones rinden de f
 ### Matriz de comparación de características
 
 <DotMatrix
-  title="What each ID type gives you"
+  title="Lo que ofrece cada tipo de ID"
   columns={[
     { label: "UUIDv4", mark: "sand" },
     { label: "UUIDv7\nPL/pgSQL" },
@@ -650,8 +650,8 @@ Basado en benchmarking de grado profesional con **10 ejecuciones × 100,000 iter
 ### Resumen completo de rendimiento
 
 <PairedDots
-  title="Throughput"
-  unit="IDs per second, higher is better"
+  title="Rendimiento"
+  unit="IDs por segundo, más es mejor"
   aLabel="PostgreSQL 17"
   bLabel="PostgreSQL 18"
   rows={[
@@ -834,13 +834,13 @@ Las aplicaciones modernas tienen opciones excelentes para identificadores ordena
 
 <DecisionList
   rows={[
-    { need: "Maximum concurrent performance", pick: "UUIDv4", why: "About 21.6K ops/sec. Battle-tested." },
-    { need: "Time ordering with sub-ms precision, on PostgreSQL 18", pick: "Native `uuidv7()`", why: "C-level performance." },
-    { need: "Time ordering with sub-ms precision, before PostgreSQL 18", pick: "UUIDv7 sub-ms (custom)", why: "Custom precision. Best time ordering." },
-    { need: "Time ordering, single-threaded priority", pick: "UUIDv7 in PL/pgSQL", why: "The overlay method." },
-    { need: "Time ordering, balanced approach", pick: "UUIDv7 in pure SQL", why: "No PL/pgSQL overhead. Good all-around." },
-    { need: "Human readability", pick: "ULID", why: "Base32 encoded. Lexicographic sort." },
-    { need: "Type safety", pick: "TypeID", why: "Prefixed identifiers. Self-documenting." },
+    { need: "Máximo rendimiento concurrente", pick: "UUIDv4", why: "Unas 21.6K ops/s. Muy probado en producción." },
+    { need: "Orden temporal con precisión sub-ms, en PostgreSQL 18", pick: "`uuidv7()` nativo", why: "Rendimiento a nivel de C." },
+    { need: "Orden temporal con precisión sub-ms, antes de PostgreSQL 18", pick: "UUIDv7 sub-ms (personalizado)", why: "Precisión personalizada. El mejor orden temporal." },
+    { need: "Orden temporal, con prioridad a un solo hilo", pick: "UUIDv7 en PL/pgSQL", why: "El método de superposición." },
+    { need: "Orden temporal, enfoque equilibrado", pick: "UUIDv7 en SQL puro", why: "Sin sobrecarga de PL/pgSQL. Bueno en general." },
+    { need: "Legibilidad para humanos", pick: "ULID", why: "Codificado en Base32. Orden lexicográfico." },
+    { need: "Seguridad de tipos", pick: "TypeID", why: "Identificadores con prefijo. Autodocumentado." },
   ]}
 />
 

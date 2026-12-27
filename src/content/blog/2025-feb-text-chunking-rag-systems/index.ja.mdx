@@ -114,8 +114,8 @@ Output:
 **注意点：** 「segmen|tation」のように語の途中で切れると意味が失われます。
 
 <TextChunks
-  title="Cookie-cutter: a cut every fixed number of characters"
-  description="One sentence cut into four chunks of a fixed size, with a small overlap. The first cut is in the middle of the word segmentation."
+  title="型抜き分割: 一定の文字数ごとに切る"
+  description="1 つの文を、少しずつ重なる固定サイズの 4 つのチャンクに分けたもの。最初の切れ目は segmentation という単語の途中にあります。"
   lines={["Effective text segmentation acts as a cognitive aid for language models."]}
   chunks={[
     { line: 0, from: 0, to: 21, mark: "lilac" },
@@ -123,7 +123,7 @@ Output:
     { line: 0, from: 34, to: 55, mark: "amber" },
     { line: 0, from: 54, to: 72, mark: "sage" },
   ]}
-  note={{ text: "cut inside a word", line: 0, at: 21 }}
+  note={{ text: "単語の途中で切れる", line: 0, at: 21 }}
 />
 
 ---
@@ -155,8 +155,8 @@ Output:
 ```
 
 <TextChunks
-  title="Natural breaks: a cut at each sentence end"
-  description="Three sentences. Each sentence is one chunk."
+  title="自然な区切り: 文の終わりごとに切る"
+  description="3 つの文。それぞれの文が 1 つのチャンクです。"
   lines={[
     "Modern NLP requires careful data preparation.",
     "Transformer models like BERT need clean input.",
@@ -167,7 +167,7 @@ Output:
     { line: 1, from: 0, to: 46, mark: "blue" },
     { line: 2, from: 0, to: 57, mark: "amber" },
   ]}
-  note={{ text: "each chunk is a full sentence", line: 2, at: 57 }}
+  note={{ text: "どのチャンクも完全な 1 文", line: 2, at: 57 }}
 />
 ---
 
@@ -203,8 +203,8 @@ Output:
 ```
 
 <TextChunks
-  title="Structure-aware: a cut at each section"
-  description="A Markdown document cut into three chunks: the two headings at the top, the list under Authentication, and the Rate Limits section with its list."
+  title="構造認識: セクションごとに切る"
+  description="Markdown ドキュメントを 3 つのチャンクに分けたもの。先頭の 2 つの見出し、Authentication の下のリスト、そして Rate Limits セクションとそのリストです。"
   lines={[
     "## API Documentation",
     "### Authentication",
@@ -223,7 +223,7 @@ Output:
     { line: 5, from: 0, to: 21, mark: "amber" },
     { line: 6, from: 0, to: 33, mark: "amber" },
   ]}
-  note={{ text: "a heading stays with its list", line: 6, at: 33 }}
+  note={{ text: "見出しはリストと一緒", line: 6, at: 33 }}
 />
 ---
 
@@ -255,8 +255,8 @@ Output:
 ```
 
 <TextChunks
-  title="Meaning-based: a cut where the idea changes"
-  description="Three sentences. Each one states a different idea, so each one is its own chunk."
+  title="意味ベース: 内容が変わるところで切る"
+  description="3 つの文。それぞれが別の内容を述べているので、それぞれが独立したチャンクになります。"
   lines={[
     "Knowledge representation challenges AI systems.",
     "Vector databases enable semantic similarity searches.",
@@ -267,7 +267,7 @@ Output:
     { line: 1, from: 0, to: 53, mark: "blue" },
     { line: 2, from: 0, to: 56, mark: "amber" },
   ]}
-  note={{ text: "three ideas, three chunks", line: 2, at: 56 }}
+  note={{ text: "3 つの内容、3 つのチャンク", line: 2, at: 56 }}
 />
 ---
 
@@ -307,8 +307,8 @@ Output:
 ```
 
 <TextChunks
-  title="Adaptive: the model groups blocks by type"
-  description="Three content blocks. The model puts the first and the third block in one group, technical concepts, and the second block in another group, implementation details."
+  title="アダプティブ: モデルがブロックを種類ごとにまとめる"
+  description="3 つのコンテンツブロック。モデルは 1 つ目と 3 つ目を「技術的な概念」のグループに、2 つ目を「実装の詳細」のグループに入れます。"
   lines={[
     "Neural networks require quality training data.",
     "Embedding models convert text to numerical vectors.",
@@ -323,27 +323,27 @@ Output:
     { label: "technical_concepts", mark: "lilac" },
     { label: "implementation_details", mark: "amber" },
   ]}
-  note={{ text: "grouped with block 1", line: 2, at: 54 }}
+  note={{ text: "ブロック 1 と同じグループ", line: 2, at: 54 }}
 />
 ---
 
 ## **チャンキング戦略の選び方**
 
 <LevelRows
-  title="The five strategies compared"
+  title="5 つの戦略の比較"
   columns={[
-    { label: "Complexity", max: 4, mark: "blue" },
-    { label: "Context kept", max: 5, mark: "lilac" },
-    { label: "Cost", max: 4, mark: "amber" },
+    { label: "複雑さ", max: 4, mark: "blue" },
+    { label: "保たれる文脈", max: 5, mark: "lilac" },
+    { label: "コスト", max: 4, mark: "amber" },
   ]}
   rows={[
-    { label: "Cookie-cutter", sub: "Quick prototypes", values: [1, 1, 1] },
-    { label: "Natural breaks", sub: "Articles and reports", values: [2, 4, 2] },
-    { label: "Structure-aware", sub: "Technical documentation", values: [2, 5, 2] },
-    { label: "Meaning-based", sub: "Research papers", values: [3, 5, 3] },
-    { label: "Adaptive", sub: "Enterprise knowledge systems", values: [4, 5, 4] },
+    { label: "型抜き分割", sub: "手早いプロトタイプ", values: [1, 1, 1] },
+    { label: "自然な区切り", sub: "記事やレポート", values: [2, 4, 2] },
+    { label: "構造認識", sub: "技術ドキュメント", values: [2, 5, 2] },
+    { label: "意味ベース", sub: "研究論文", values: [3, 5, 3] },
+    { label: "アダプティブ", sub: "企業向けナレッジシステム", values: [4, 5, 4] },
   ]}
-  caption="For adaptive chunking, use prompt caching to reduce the cost."
+  caption="アダプティブチャンキングでは、プロンプトキャッシュを使ってコストを下げましょう。"
 />
 
 **プロのコツ：** シンプルに始めて、必要に応じて拡張しましょう。ほとんどのアプリケーションは自然な区切りでの分割で十分機能し、技術ドキュメントは構造認識のアプローチが有効です。アダプティブチャンキングはミッションクリティカルなシステムにとっておきましょう。

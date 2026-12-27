@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper } from './Figure'
 import type { ReactNode } from 'react'
 
@@ -44,6 +46,7 @@ export function PairedDots({
   rows,
   caption,
 }: Props) {
+  const t = useFigureText()
   const values = rows.flatMap((row) =>
     [row.a, row.b].filter((value): value is number => value !== undefined),
   )
@@ -73,7 +76,7 @@ export function PairedDots({
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label={`${title}${unit ? `, in ${unit}` : ''}. ${sorted
+        aria-label={`${title}${unit ? t(', in {unit}', { unit }) : ''}. ${sorted
           .map(
             (row) =>
               `${row.label}: ${[

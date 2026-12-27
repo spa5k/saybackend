@@ -68,7 +68,7 @@ La coincidencia es exacta. Un cambio en cualquier punto del prefijo recalcula to
       label: "Turno 3",
       blocks: [
         { text: "sistema", mark: "lilac" },
-        { text: "proyecto, editado", mark: "rose" },
+        { text: "proyecto editado", mark: "rose" },
         { text: "mensaje 1", mark: "rose" },
         { text: "mensaje 2", mark: "rose" },
         { text: "mensaje 3", mark: "rose" },
@@ -80,7 +80,7 @@ La coincidencia es exacta. Un cambio en cualquier punto del prefijo recalcula to
     { label: "Escrito en la caché", mark: "amber" },
     { label: "Calculado de nuevo", mark: "rose" },
   ]}
-  notes={[{ row: 2, block: 1, side: "below", text: "una edición aquí: todo lo que va después se calcula de nuevo" }]}
+  notes={[{ row: 2, block: 1, side: "below", text: "una edición aquí: todo lo que va después\nse calcula de nuevo" }]}
 />
 
 ## Lo que el motor cachea realmente
@@ -111,16 +111,16 @@ La coincidencia no es sobre el prompt entero. Es bloque a bloque. El motor divid
       ],
     },
     {
-      label: "Solicitud nueva",
+      label: "Solicitud\nnueva",
       blocks: [
         { text: "mismos tokens", mark: "lilac", sub: "h0: acierto" },
-        { text: "1 token difiere", mark: "rose", sub: "hash nuevo: fallo" },
-        { text: "mismos tokens", mark: "rose", sub: "padre nuevo: fallo" },
-        { text: "mismos tokens", mark: "rose", sub: "padre nuevo: fallo" },
+        { text: "1 token difiere", mark: "rose", sub: "hash: fallo" },
+        { text: "mismos tokens", mark: "rose", sub: "padre: fallo" },
+        { text: "mismos tokens", mark: "rose", sub: "padre: fallo" },
       ],
     },
   ]}
-  notes={[{ row: 1, block: 2, side: "below", text: "mismos tokens, pero el hash del padre cambió" }]}
+  notes={[{ row: 1, block: 2, side: "below", text: "mismos tokens, pero\nel hash del padre cambió" }]}
 />
 
 <PrefixCacheWorkflow title="Cómo reutiliza el prefijo una solicitud nueva" caption="El planificador hashea el prompt de la solicitud, busca los bloques ya calculados, los toca para que no se expulsen y asigna la cola nueva." />
@@ -213,9 +213,9 @@ Claude Code es el ejemplo más claro porque escribe la estrategia. Ordena cada s
 <Chain
   title="Orden de la solicitud en Claude Code: lo que menos cambia va primero"
   steps={[
-    { label: "System prompt", mark: "lilac", sub: "Instrucciones centrales,\ndefiniciones de herramientas, estilo de salida\nCambios: al cargar herramientas, al actualizar la CLI" },
+    { label: "System prompt", mark: "lilac", sub: "Instrucciones centrales, definiciones\nde herramientas, estilo de salida\nCambios: al cargar herramientas\no actualizar la CLI" },
     { label: "Contexto del proyecto", mark: "blue", sub: "CLAUDE.md, memoria automática, reglas\nCambios: al iniciar sesión,\nborrar o compactar" },
-    { label: "Conversación", mark: "amber", sub: "Mensajes y resultados de herramientas\nCambios: en cada turno" },
+    { label: "Conversación", mark: "amber", sub: "Mensajes y resultados\nde herramientas\nCambios: en cada turno" },
   ]}
 />
 
@@ -327,7 +327,7 @@ pi afronta el problema de las sesiones largas con compactación. La auto-compact
     { label: "Turno 1", note: "El caching lo gestiona el proveedor.", blocks: [{ text: "sistema", mark: "amber" }, { text: "mensaje 1", mark: "amber" }] },
     { label: "Turno 2", note: "El historial añadido reutiliza el prefijo.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "amber" }, { text: "mensaje 2", mark: "amber" }] },
     { label: "Turno 3", note: "El contexto crece hacia el límite de la ventana.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "mensaje 1", mark: "lilac" }, { text: "respuesta 1", mark: "lilac" }, { text: "mensaje 2", mark: "lilac" }, { text: "respuesta 2", mark: "amber" }, { text: "mensaje 3", mark: "amber" }] },
-    { label: "Turno 4: /compact", note: "El prefijo se reconstruye desde el resumen y los mensajes conservados. Las escrituras en caché están desactivadas en la llamada de compactación.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "resumen", mark: "amber" }, { text: "msgs conservados", mark: "amber" }] },
+    { label: "Turno 4: /compact", note: "El prefijo se rehace con el resumen y los mensajes conservados. Esta llamada no escribe en la caché.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "resumen", mark: "amber" }, { text: "conservados", mark: "amber" }] },
   ]}
   legend={[
     { label: "Leído de la caché", mark: "lilac" },

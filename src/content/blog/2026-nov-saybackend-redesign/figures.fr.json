@@ -1,0 +1,23 @@
+{
+  "paper": "papier",
+  "marker": "feutre",
+  "pen": "stylo",
+  "a figure": "une figure",
+  "Every figure is three layers": "Chaque figure se compose de trois couches",
+  "Three sheets side by side: paper with faint plus marks, two flat marker bars, and one handwritten pen note with an arrow. A fourth sheet shows the three together as a finished figure.": "Trois feuilles côte à côte : du papier avec de légers signes plus, deux barres de feutre à plat et une note manuscrite au stylo avec une flèche. Une quatrième feuille montre les trois réunies en une figure finie.",
+  "the result": "résultat",
+  "flat fill": "aplat",
+  "a plain rect": "un simple rect",
+  "fine noise takes ink out": "un bruit fin retire de l’encre",
+  "rough edge": "bord irrégulier",
+  "coarse noise moves the pixels": "bruit épais : décale les pixels",
+  "One rectangle through the marker filter, drawn at 2×": "Un rectangle à travers le filtre feutre, dessiné à 2×",
+  "The third rectangle uses the same filter as every shape on the site.": "Le troisième rectangle utilise le même filtre que toutes les formes du site.",
+  "The same blue rectangle three times. First with a flat fill. Second with fine grain that removes some ink. Third with the grain and an uneven, hand-drawn edge.": "Le même rectangle bleu trois fois. D’abord en aplat. Ensuite avec un grain fin qui retire un peu d’encre. Enfin avec le grain et un bord irrégulier, comme dessiné à la main.",
+  "Other": "Autres",
+  "One colour per subject": "Une couleur par sujet",
+  "Five marker squares with their subjects: blue for Go, teal for Postgres, amber for agents, green for web, and sand for all other posts.": "Cinq carrés de feutre avec leurs sujets : bleu pour Go, bleu canard pour Postgres, ambre pour les agents, vert pour le web et sable pour tous les autres billets.",
+  "text chunking": "chunking de texte",
+  "Six posts, six drawings. Move the pointer across one.": "Six billets, six dessins. Passez le pointeur sur l’un d’eux.",
+  "Two of the three site footers: ridges and contours.": "Deux des trois pieds de page du site : crêtes et courbes de niveau."
+}

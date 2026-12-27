@@ -212,7 +212,7 @@ func main() {
 `happycontext` は、ルーター用ミドルウェアとロガーアダプタを意図的に分離しています。
 
 <DotMatrix
-  title="5 routers × 3 loggers"
+  title="5 ルーター × 3 ロガー"
   columns={[{ label: "adapter/slog" }, { label: "adapter/zap" }, { label: "adapter/zerolog" }]}
   rows={[
     "integration/std (net/http)",
@@ -221,8 +221,8 @@ func main() {
     "integration/fiber (v2)",
     "integration/fiberv3 (v3)",
   ].map((label) => ({ label, values: [true, true, true] }))}
-  note="all 15 pairs work"
-  caption="Every router can switch logger without a change to the domain handlers."
+  note="15 通りすべてが動く"
+  caption="どのルーターも、ドメインのハンドラーを変えずにロガーを切り替えられます。"
 />
 
 ### ルーター統合
@@ -242,39 +242,39 @@ func main() {
 これにより、ドメインハンドラを一切変更せずに、15通りのルーター/ロガーの組み合わせが使えます。
 
 <BlockRows
-  title="The event grows during the request"
-  description="Four steps. Start: the middleware captures the request fields. Enrich: handlers add user and business fields. Finalize: status, duration, and error fields are added. Emit: the adapter writes the complete event one time."
+  title="イベントはリクエストの間に育つ"
+  description="4 つのステップ。開始: ミドルウェアがリクエストのフィールドを捕捉します。付加: ハンドラーがユーザーとビジネスのフィールドを追加します。確定: ステータス、所要時間、エラーのフィールドが追加されます。出力: アダプタが完成したイベントを 1 回だけ書き出します。"
   rows={[
-    { label: "Start", blocks: [{ text: "request", mark: "blue", sub: "method, path, route" }] },
+    { label: "開始", blocks: [{ text: "リクエスト", mark: "blue", sub: "method, path, route" }] },
     {
-      label: "Enrich",
+      label: "付加",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac", sub: "user, tenant" },
-        { text: "business", mark: "sage", sub: "feature, payload" },
+        { text: "リクエスト", mark: "blue" },
+        { text: "ユーザー", mark: "lilac", sub: "user, tenant" },
+        { text: "ビジネス", mark: "sage", sub: "feature, payload" },
       ],
     },
     {
-      label: "Finalize",
+      label: "確定",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber", sub: "status, ms, error" },
+        { text: "リクエスト", mark: "blue" },
+        { text: "ユーザー", mark: "lilac" },
+        { text: "ビジネス", mark: "sage" },
+        { text: "結果", mark: "amber", sub: "status, ms, error" },
       ],
     },
     {
-      label: "Emit",
+      label: "出力",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber" },
+        { text: "リクエスト", mark: "blue" },
+        { text: "ユーザー", mark: "lilac" },
+        { text: "ビジネス", mark: "sage" },
+        { text: "結果", mark: "amber" },
       ],
     },
   ]}
-  notes={[{ row: 3, block: 3, text: "written once" }]}
-  caption="The adapter writes one event to slog, zap, or zerolog."
+  notes={[{ row: 3, block: 3, text: "書き込みは 1 回" }]}
+  caption="アダプタが slog、zap、zerolog のいずれかにイベントを 1 件書き出します。"
 />
 
 ## インシデントを逃さないサンプリング
@@ -298,14 +298,14 @@ mw := stdhc.Middleware(hc.Config{
 <SamplingTrap client:load />
 
 <KeepRows
-  title="What the sampler chain above keeps"
+  title="上のサンプラーチェーンが残すもの"
   rows={[
-    { label: "Errors and 5xx", kept: 1, mark: "rose" },
-    { label: "/admin and /checkout", kept: 1, mark: "amber" },
-    { label: "Slower than 500 ms", kept: 1, mark: "blue" },
-    { label: "Healthy traffic", kept: 0.05, mark: "lilac" },
+    { label: "エラーと 5xx", kept: 1, mark: "rose" },
+    { label: "/admin と /checkout", kept: 1, mark: "amber" },
+    { label: "500 ms より遅い", kept: 1, mark: "blue" },
+    { label: "正常なトラフィック", kept: 0.05, mark: "lilac" },
   ]}
-  caption="Keep incidents at 100%. Control the cost on healthy traffic."
+  caption="インシデントは 100% 残し、コストは正常なトラフィックで調整します。"
 />
 
 ## ベンチマーク概要
@@ -346,5 +346,5 @@ go get github.com/happytoolin/happycontext/integration/std
 <GitHubRepoCard
   repo="happytoolin/happycontext"
   title="happytoolin/happycontext"
-  description="Wide logging for Go: one canonical event per request, with router + logger adapters."
+  description="Go 向けワイドロギング: リクエストごとに正規イベントを 1 件、ルーターとロガーのアダプタ付き。"
 />

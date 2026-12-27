@@ -80,7 +80,7 @@ A correspondência é exata. Uma mudança em qualquer ponto do prefixo recomputa
     { label: "Gravado no cache", mark: "amber" },
     { label: "Computado novamente", mark: "rose" },
   ]}
-  notes={[{ row: 2, block: 1, side: "below", text: "uma edição aqui: tudo depois dela é computado novamente" }]}
+  notes={[{ row: 2, block: 1, side: "below", text: "uma edição aqui: tudo depois dela\né computado novamente" }]}
 />
 
 ## O que o motor realmente coloca em cache
@@ -111,12 +111,12 @@ A correspondência não é sobre o prompt inteiro. É bloco a bloco. O motor div
       ],
     },
     {
-      label: "Nova requisição",
+      label: "Nova\nrequisição",
       blocks: [
         { text: "mesmos tokens", mark: "lilac", sub: "h0: acerto" },
-        { text: "1 token difere", mark: "rose", sub: "novo hash: erro" },
-        { text: "mesmos tokens", mark: "rose", sub: "novo pai: erro" },
-        { text: "mesmos tokens", mark: "rose", sub: "novo pai: erro" },
+        { text: "1 token difere", mark: "rose", sub: "novo hash: falha" },
+        { text: "mesmos tokens", mark: "rose", sub: "novo pai: falha" },
+        { text: "mesmos tokens", mark: "rose", sub: "novo pai: falha" },
       ],
     },
   ]}
@@ -213,9 +213,9 @@ O Claude Code é o exemplo mais claro porque escreve a estratégia. Ele ordena c
 <Chain
   title="Ordem da requisição no Claude Code: o que menos muda vem primeiro"
   steps={[
-    { label: "Prompt do sistema", mark: "lilac", sub: "Instruções centrais,\ndefinições de ferramentas, estilo de saída\nMuda quando: carregamento de ferramentas, upgrade da CLI" },
+    { label: "Prompt do sistema", mark: "lilac", sub: "Instruções centrais,\ndefinições de ferramentas, estilo de saída\nMuda quando: carregamento de\nferramentas, upgrade da CLI" },
     { label: "Contexto do projeto", mark: "blue", sub: "CLAUDE.md, memória automática, regras\nMuda quando: início da sessão,\nclear ou compact" },
-    { label: "Conversa", mark: "amber", sub: "Mensagens e resultados de ferramentas\nMuda quando: a cada turno" },
+    { label: "Conversa", mark: "amber", sub: "Mensagens e resultados\nde ferramentas\nMuda quando: a cada turno" },
   ]}
 />
 
@@ -327,7 +327,7 @@ O pi lida com o problema de sessão longa com compactação. A auto-compactaçã
     { label: "Turno 1", note: "O cache é gerenciado pelo provedor.", blocks: [{ text: "sistema", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
     { label: "Turno 2", note: "O histórico anexado reutiliza o prefixo.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
     { label: "Turno 3", note: "O contexto cresce em direção ao limite da janela.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "resposta 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "resposta 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
-    { label: "Turno 4: /compact", note: "O prefixo é reconstruído a partir do resumo e das mensagens mantidas. As escritas de cache ficam desligadas na chamada de compactação.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "resumo", mark: "amber" }, { text: "msgs mantidas", mark: "amber" }] },
+    { label: "Turno 4: /compact", note: "O prefixo é refeito com o resumo e as mensagens mantidas. Essa chamada não grava no cache.", blocks: [{ text: "sistema", mark: "lilac" }, { text: "resumo", mark: "amber" }, { text: "msgs mantidas", mark: "amber" }] },
   ]}
   legend={[
     { label: "Lido do cache", mark: "lilac" },

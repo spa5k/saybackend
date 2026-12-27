@@ -1,5 +1,6 @@
 import { Figure, GraphPaper, HandNote, MARKS } from '@/components/paper/Figure'
 import type { MarkName } from '@/components/paper/Figure'
+import { useFigureText } from '@/lib/figureText'
 
 const WIDTH = 640
 const HEIGHT = 330
@@ -26,6 +27,7 @@ function Block({
   label: string
   mark: MarkName
 }) {
+  const t = useFigureText()
   return (
     <g>
       <rect
@@ -37,7 +39,7 @@ function Block({
         style={{ fill: MARKS[mark] }}
       />
       <text x={x + w / 2} y={y + 23} textAnchor="middle" style={{ fill: 'var(--ink)' }}>
-        {label}
+        {t(label)}
       </text>
     </g>
   )
@@ -48,6 +50,7 @@ function Block({
  * inputs only make a good patch likely. The gate does not depend on them.
  */
 export function PatchGate() {
+  const t = useFigureText()
   const inputWidth = 142
   const inputX = (index: number) => 14 + index * (inputWidth + 14)
   const checkWidth = 150
@@ -57,7 +60,7 @@ export function PatchGate() {
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label="Four inputs go into the generated patch: the prompt, the agent instructions, the retrieved source, and the nearby examples. After the patch is generated, three checks run on it: syntax lint, type lint, and project rules."
+        aria-label={t('Four inputs go into the generated patch: the prompt, the agent instructions, the retrieved source, and the nearby examples. After the patch is generated, three checks run on it: syntax lint, type lint, and project rules.')}
       >
         <GraphPaper width={WIDTH} height={HEIGHT} bleed={30} />
         {inputs.map((input, index) => (

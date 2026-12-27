@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 
 import { Figure, MARKS } from '@/components/paper/Figure'
 import type { MarkName } from '@/components/paper/Figure'
+import { useFigureText } from '@/lib/figureText'
 
 import './async-graph.css'
 
@@ -60,6 +61,7 @@ function CodePanel({
   active: Array<number>
   mark?: MarkName
 }) {
+  const t = useFigureText()
   const h = lines.length * LINE_HEIGHT + 16
   return (
     <g>
@@ -96,7 +98,7 @@ function CodePanel({
               xmlSpace="preserve"
             >
               {line.text}
-              {on && line.note ? `  // ${line.note}` : ''}
+              {on && line.note ? `  // ${t(line.note)}` : ''}
             </text>
           </g>
         )
@@ -125,6 +127,7 @@ function Node({
   value?: ReactNode
   ring?: boolean
 }) {
+  const t = useFigureText()
   return (
     <g>
       <rect
@@ -150,7 +153,7 @@ function Node({
         textAnchor="middle"
         style={LABEL}
       >
-        {title}
+        {t(title)}
       </text>
       {value === undefined ? null : (
         <text
@@ -159,7 +162,7 @@ function Node({
           textAnchor="middle"
           style={SMALL}
         >
-          {value}
+          {t(value)}
         </text>
       )}
     </g>
@@ -217,6 +220,7 @@ function Status({
   y: number
   children: ReactNode
 }) {
+  const t = useFigureText()
   return (
     <text
       className="fig-strong"
@@ -225,7 +229,7 @@ function Status({
       textAnchor="middle"
       style={{ fontSize: 13 }}
     >
-      {children}
+      {t(children)}
     </text>
   )
 }
@@ -290,6 +294,7 @@ function StepControls({
   go: (next: number) => void
   replay: () => void
 }) {
+  const t = useFigureText()
   return (
     <span className="paper-widget sa-controls">
       {labels.map((label, index) => (
@@ -300,11 +305,11 @@ function StepControls({
           aria-pressed={index === step}
           onClick={() => go(index)}
         >
-          {index + 1}. {label}
+          {index + 1}. {t(label)}
         </button>
       ))}
       <button type="button" onClick={replay}>
-        Replay
+        {t('Replay')}
       </button>
     </span>
   )
@@ -318,6 +323,7 @@ type Phase = 'idle' | 'queued' | 'memo' | 'effect'
 
 /** Four lines of code, and the graph they make. The reader writes a signal. */
 export function GraphPlayground() {
+  const t = useFigureText()
   const [price, setPrice] = useState(10)
   const [qty, setQty] = useState(3)
   const [staged, setStaged] = useState<{ price?: number; qty?: number }>({})
@@ -388,12 +394,12 @@ export function GraphPlayground() {
       note: 'runs',
     },
     { text: '' },
-    { text: ran, note: 'queued' },
+    { text: t(ran), note: 'queued' },
   ]
   const active =
     phase === 'queued' ? [5] : phase === 'memo' ? [2] : phase === 'effect' ? [3] : []
   const signalValue = (now: number, next?: number) =>
-    next === undefined ? String(now) : `${now}, next: ${next}`
+    next === undefined ? String(now) : t('{now}, next: {next}', { now, next })
 
   return (
     <Figure
@@ -426,10 +432,10 @@ export function GraphPlayground() {
             disabled={busy}
             onClick={() => write({ price: price + 1, qty: qty + 1 })}
           >
-            both, in one tick
+            {t('both, in one tick')}
           </button>
           <button type="button" onClick={reset}>
-            Reset
+            {t('Reset')}
           </button>
         </span>
       }
@@ -438,7 +444,10 @@ export function GraphPlayground() {
         className="sa-fig"
         viewBox="0 0 640 380"
         role="img"
-        aria-label={`Code: two signals, price and qty, one memo total that multiplies them, and one effect that renders total. The graph shows price ${price} and qty ${qty} feeding total ${total}, which feeds the screen, ${screen}. The memo ran ${memoRuns} times and the effect ran ${effectRuns} times. A write is queued first, then one flush runs the memo and then the effect, also when both signals change in one tick.`}
+        aria-label={t(
+          'Code: two signals, price and qty, one memo total that multiplies them, and one effect that renders total. The graph shows price {price} and qty {qty} feeding total {total}, which feeds the screen, {screen}. The memo ran {memoRuns} times and the effect ran {effectRuns} times. A write is queued first, then one flush runs the memo and then the effect, also when both signals change in one tick.',
+          { price, qty, total, screen, memoRuns, effectRuns },
+        )}
       >
         <CodePanel x={10} y={6} w={620} lines={lines} active={active} />
 
@@ -479,14 +488,14 @@ export function GraphPlayground() {
           h={52}
           mark="sage"
           title="render(v)"
-          value={`screen shows ${screen}`}
+          value={t('screen shows {n}', { n: screen })}
           ring={phase === 'effect'}
         />
         <text x="320" y="306" textAnchor="middle" style={SMALL}>
-          memo ran {memoRuns} {memoRuns === 1 ? 'time' : 'times'}
+          {t(memoRuns === 1 ? 'memo ran {n} time' : 'memo ran {n} times', { n: memoRuns })}
         </text>
         <text x="550" y="306" textAnchor="middle" style={SMALL}>
-          effect ran {effectRuns} {effectRuns === 1 ? 'time' : 'times'}
+          {t(effectRuns === 1 ? 'effect ran {n} time' : 'effect ran {n} times', { n: effectRuns })}
         </text>
 
         <Status y={356}>
@@ -545,6 +554,7 @@ function Badge({
 
 /** Two writes in one tick wait in one microtask; the flush runs memos by height. */
 export function WriteQueue() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(QUEUE_STEPS.length, 1700)
   const queuedPrice = step < 3
   const queuedQty = step >= 1 && step < 3
@@ -591,23 +601,23 @@ export function WriteQueue() {
         className="sa-fig"
         viewBox="0 0 640 470"
         role="img"
-        aria-label="Code: memos net and tax read price and qty, memo total adds net and tax, and an effect renders total. setPrice(12) and setQty(4) go into one microtask queue, and a read of price still returns 10. Then one flush runs net and tax first, then total one time with both new inputs, and the effect last."
+        aria-label={t('Code: memos net and tax read price and qty, memo total adds net and tax, and an effect renders total. setPrice(12) and setQty(4) go into one microtask queue, and a read of price still returns 10. Then one flush runs net and tax first, then total one time with both new inputs, and the effect last.')}
       >
         <CodePanel x={10} y={6} w={620} lines={lines} active={active} />
 
         <text x="245" y="214" textAnchor="middle" style={TINY}>
-          height 0
+          {t('height {n}', { n: 0 })}
         </text>
         <text x="390" y="214" textAnchor="middle" style={TINY}>
-          height 1
+          {t('height {n}', { n: 1 })}
         </text>
         <text x="540" y="214" textAnchor="middle" style={TINY}>
-          height 2
+          {t('height {n}', { n: 2 })}
         </text>
 
         <Outline x={14} y={262} w={150} h={52} />
         <text x="89" y="332" textAnchor="middle" style={TINY}>
-          microtask queue
+          {t('microtask queue')}
         </text>
         <rect
           x={24}
@@ -625,7 +635,7 @@ export function WriteQueue() {
           style={SMALL}
           opacity={flushed ? 0 : 1}
         >
-          {step === 0 ? 'flush (1 write)' : 'flush (2 writes)'}
+          {t(step === 0 ? 'flush (1 write)' : 'flush (2 writes)')}
         </text>
         <text
           x="89"
@@ -634,7 +644,7 @@ export function WriteQueue() {
           style={SMALL}
           opacity={flushed ? 1 : 0}
         >
-          empty: it ran
+          {t('empty: it ran')}
         </text>
 
         <Edge d="M290 248H345" live={step === 3} />
@@ -697,7 +707,7 @@ export function WriteQueue() {
           w={110}
           h={40}
           mark="sage"
-          title={`screen: ${step >= 5 ? 57.6 : 36}`}
+          title={t('screen: {value}', { value: step >= 5 ? 57.6 : 36 })}
           ring={step === 5}
         />
 
@@ -727,6 +737,7 @@ const PENDING_STEPS = ['first answer', 'setId(2)', 'waiting', 'answer lands']
 
 /** An async memo and a Loading boundary, from the write to the answer. */
 export function PendingNode() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(PENDING_STEPS.length, 1800)
   const pending = step === 1 || step === 2
   const landed = step === 3
@@ -772,7 +783,7 @@ export function PendingNode() {
         className="sa-fig"
         viewBox="0 0 640 500"
         role="img"
-        aria-label="Code: a signal id, an async memo user that fetches the user, and a paragraph inside a Loading boundary that reads user. After setId(2), user is pending and a fetch is in flight. The read in the paragraph throws NotReadyError, and Loading keeps the old frame, so the screen still shows Ada. When the answer lands, one flush shows Grace."
+        aria-label={t('Code: a signal id, an async memo user that fetches the user, and a paragraph inside a Loading boundary that reads user. After setId(2), user is pending and a fetch is in flight. The read in the paragraph throws NotReadyError, and Loading keeps the old frame, so the screen still shows Ada. When the answer lands, one flush shows Grace.')}
       >
         <CodePanel
           x={10}
@@ -818,7 +829,7 @@ export function PendingNode() {
           textAnchor="middle"
           style={SMALL}
         >
-          server
+          {t('server')}
         </text>
         <g opacity={pending ? 1 : 0}>
           <Arrow d="M350 270H524" />
@@ -836,10 +847,10 @@ export function PendingNode() {
         <Edge d="M275 300V352" live={landed} />
         <g opacity={pending ? 1 : 0}>
           <text x="284" y="322" style={TINY}>
-            the read throws NotReadyError
+            {t('the read throws NotReadyError')}
           </text>
           <text x="284" y="336" style={TINY}>
-            {'<Loading> catches it'}
+            {t('<Loading> catches it')}
           </text>
         </g>
 
@@ -854,7 +865,7 @@ export function PendingNode() {
           h={52}
           mark="sage"
           title="<p>"
-          value={`screen: ${landed ? 'Grace' : 'Ada'}`}
+          value={t('screen: {value}', { value: landed ? 'Grace' : 'Ada' })}
           ring={landed}
         />
 
@@ -880,11 +891,12 @@ const BOUNDARY_STEPS = ['pending read', 'error', 'no <Errored>']
 
 /** A pending read stops at <Loading>. An error passes it and stops at <Errored>. */
 export function BoundaryCatch() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(BOUNDARY_STEPS.length, 2200)
   const halted = step === 2
   const lines: Array<CodeLine> = [
     halted
-      ? { text: '// no <Errored> above this tree' }
+      ? { text: t('// no <Errored> above this tree') }
       : { text: '<Errored fallback={<p>Something broke</p>}>', kind: 'sand' },
     { text: '  <Loading fallback={<Spinner />}>', kind: 'sand' },
     { text: '    <Profile />', note: 'reads user: pending' },
@@ -917,7 +929,7 @@ export function BoundaryCatch() {
         className="sa-fig"
         viewBox="0 0 640 430"
         role="img"
-        aria-label="Code: an Errored boundary wraps a Loading boundary, which wraps Profile and Feed. A pending read in Profile goes up and stops at Loading, which shows its fallback on the first load and keeps the old frame later. An error in Feed goes up through Loading and stops at Errored, which shows the error fallback. With no Errored above, an error halts the reactive system."
+        aria-label={t('Code: an Errored boundary wraps a Loading boundary, which wraps Profile and Feed. A pending read in Profile goes up and stops at Loading, which shows its fallback on the first load and keeps the old frame later. An error in Feed goes up through Loading and stops at Errored, which shows the error fallback. With no Errored above, an error halts the reactive system.')}
       >
         <CodePanel
           x={10}
@@ -962,28 +974,28 @@ export function BoundaryCatch() {
             NotReadyError
           </text>
           <text className="fig-strong" x="143" y="256" style={SMALL}>
-            stops here
+            {t('stops here')}
           </text>
         </g>
         <g opacity={step === 1 ? 1 : 0}>
           <Arrow d="M305 308V168" />
           <text x="313" y="270" style={TINY}>
-            error
+            {t('error')}
           </text>
           <text x="313" y="224" style={TINY}>
-            passes {'<Loading>'}
+            {t('passes <Loading>')}
           </text>
           <text className="fig-strong" x="313" y="190" style={SMALL}>
-            stops here
+            {t('stops here')}
           </text>
         </g>
         <g opacity={halted ? 1 : 0}>
           <Arrow d="M305 308V176" />
           <text x="313" y="270" style={TINY}>
-            error
+            {t('error')}
           </text>
           <text className="fig-strong" x="313" y="190" style={SMALL}>
-            nothing catches it
+            {t('nothing catches it')}
           </text>
         </g>
 
@@ -999,11 +1011,13 @@ export function BoundaryCatch() {
           opacity={0.85}
         />
         <text className="fig-strong" x="446" y="194" style={SMALL}>
-          {step === 0
-            ? 'Loading shows'
-            : step === 1
-              ? 'Errored shows'
-              : 'REACTIVITY_HALTED'}
+          {t(
+            step === 0
+              ? 'Loading shows'
+              : step === 1
+                ? 'Errored shows'
+                : 'REACTIVITY_HALTED',
+          )}
         </text>
         {(step === 0
           ? ['first load: the spinner', 'later: the old frame,', 'held until data lands']
@@ -1012,7 +1026,7 @@ export function BoundaryCatch() {
             : ['No more updates run,', 'also for signals that', 'have no relation to Feed.']
         ).map((line, index) => (
           <text key={line} x="446" y={216 + index * 16} style={TINY}>
-            {line}
+            {t(line)}
           </text>
         ))}
 
@@ -1061,6 +1075,7 @@ function FlightLane({
   abort: boolean
   now: number
 }) {
+  const t = useFigureText()
   const flights = FLIGHTS.map((flight, index) => {
     const end = flight.start + FETCH_MS
     const kept = index === 0 || index === FLIGHTS.length - 1
@@ -1085,12 +1100,15 @@ function FlightLane({
     <g>
       <Outline x={14} y={y} w={612} h={180} />
       <text className="fig-strong" x="26" y={y + 18} style={LABEL}>
-        {abort ? 'with onCleanup(() => ac.abort())' : 'without onCleanup'}
+        {t(abort ? 'with onCleanup(() => ac.abort())' : 'without onCleanup')}
       </text>
       <text x="614" y={y + 18} textAnchor="end" style={SMALL}>
-        {abort
-          ? `${finished.length} finished · ${aborted} aborted · ${renders.length} renders`
-          : `${finished.length} finished · ${dropped} dropped · ${renders.length} renders`}
+        {t(
+          abort
+            ? '{finished} finished · {aborted} aborted · {renders} renders'
+            : '{finished} finished · {dropped} dropped · {renders} renders',
+          { finished: finished.length, aborted, dropped, renders: renders.length },
+        )}
       </text>
 
       {flights.map((flight, index) => {
@@ -1132,7 +1150,7 @@ function FlightLane({
                   y={top + 12}
                   style={TINY}
                 >
-                  {flight.kept ? 'kept' : 'dropped'}
+                  {t(flight.kept ? 'kept' : 'dropped')}
                 </text>
               </g>
             ) : (
@@ -1149,7 +1167,7 @@ function FlightLane({
                   textAnchor="middle"
                   style={TINY}
                 >
-                  aborted
+                  {t('aborted')}
                 </text>
               </g>
             )}
@@ -1158,7 +1176,7 @@ function FlightLane({
       })}
 
       <text x="100" y={y + 156} textAnchor="end" style={TINY}>
-        renders
+        {t('renders')}
       </text>
       {flights
         .filter((flight) => flight.kept)
@@ -1189,6 +1207,7 @@ function FlightLane({
 
 /** A typeahead: five fetches, two answers on screen, with and without abort. */
 export function SupersededFlights() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(FLIGHT_STEPS.length, 1900)
   const now = FLIGHT_NOW[step] ?? 150
 
@@ -1216,7 +1235,7 @@ export function SupersededFlights() {
         className="sa-fig"
         viewBox="0 0 640 456"
         role="img"
-        aria-label="Two timelines of the same typeahead. One query, s, starts at 0 ms, then four keystrokes start fetches at 60, 70, 80 and 90 ms. Each fetch takes 50 ms. Without onCleanup, all five fetches run to the end on the server, and Solid drops the three middle answers when they land. With onCleanup and an AbortController, each new run aborts the fetch before it, so three fetches stop after 10 ms and two finish. In both timelines the render effect runs two times: at 50 ms for s and at 140 ms for solid."
+        aria-label={t('Two timelines of the same typeahead. One query, s, starts at 0 ms, then four keystrokes start fetches at 60, 70, 80 and 90 ms. Each fetch takes 50 ms. Without onCleanup, all five fetches run to the end on the server, and Solid drops the three middle answers when they land. With onCleanup and an AbortController, each new run aborts the fetch before it, so three fetches stop after 10 ms and two finish. In both timelines the render effect runs two times: at 50 ms for s and at 140 ms for solid.')}
       >
         <text x={flightX(0)} y="24" textAnchor="middle" style={TINY}>
           0 ms
@@ -1264,6 +1283,7 @@ const landX = (ms: number) => 150 + (ms - 19.5) * 28
 
 /** 1,000 async sources and one effect that adds them: 1.9 against 2.0. */
 export function LandingBatch() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(LANDING_STEPS.length, 1900)
   const now = LANDING_NOW[step] ?? 29.5
   const landed = LANDINGS.filter((ms) => ms <= now)
@@ -1297,7 +1317,7 @@ export function LandingBatch() {
         className="sa-fig"
         viewBox="0 0 640 436"
         role="img"
-        aria-label="Two lanes on one clock. 1,000 async sources each land at 20 to 29 ms; twelve landings are drawn. In Solid 1.9, with createResource and createEffect, the effect runs one time for the empty state and one time for each resource that lands, 1,001 runs on the first load. In Solid 2.0, with async memos and a render effect, the change is held while the answers land, and the screen keeps its frame. After the last answer, one frame commits and the effect runs one time."
+        aria-label={t('Two lanes on one clock. 1,000 async sources each land at 20 to 29 ms; twelve landings are drawn. In Solid 1.9, with createResource and createEffect, the effect runs one time for the empty state and one time for each resource that lands, 1,001 runs on the first load. In Solid 2.0, with async memos and a render effect, the change is held while the answers land, and the screen keeps its frame. After the last answer, one frame commits and the effect runs one time.')}
       >
         <text x="100" y="26" textAnchor="middle" style={TINY}>
           0 ms
@@ -1312,7 +1332,7 @@ export function LandingBatch() {
           29 ms
         </text>
         <text x="540" y="26" textAnchor="middle" style={TINY}>
-          effect runs
+          {t('effect runs')}
         </text>
 
         {/* Solid 1.9 */}
@@ -1321,10 +1341,10 @@ export function LandingBatch() {
           Solid 1.9: createResource + createEffect
         </text>
         <text x="24" y="77" style={TINY}>
-          answers
+          {t('answers')}
         </text>
         <text x="24" y="111" style={TINY}>
-          effect
+          {t('effect')}
         </text>
         <rect
           x={96}
@@ -1335,7 +1355,7 @@ export function LandingBatch() {
           style={{ fill: MARKS.sand }}
         />
         <text x="100" y="138" textAnchor="middle" style={TINY}>
-          empty
+          {t('empty')}
         </text>
         {LANDINGS.map((ms) => {
           const on = ms <= now
@@ -1362,7 +1382,7 @@ export function LandingBatch() {
           )
         })}
         <text x="150" y="160" style={TINY}>
-          each tick stands for about 83 sources
+          {t('each tick stands for about 83 sources')}
         </text>
         <rect
           x={470}
@@ -1385,13 +1405,13 @@ export function LandingBatch() {
         {/* Solid 2.0 */}
         <Outline x={14} y={222} w={612} h={170} />
         <text className="fig-strong" x="26" y="240" style={LABEL}>
-          Solid 2.0: async memos + render effect
+          {t('Solid 2.0: async memos + render effect')}
         </text>
         <text x="24" y="263" style={TINY}>
-          answers
+          {t('answers')}
         </text>
         <text x="24" y="297" style={TINY}>
-          screen
+          {t('screen')}
         </text>
         <rect
           x={96}
@@ -1403,7 +1423,7 @@ export function LandingBatch() {
           opacity={committed ? 0.45 : 1}
         />
         <text x="104" y="297" style={TINY} opacity={step >= 2 ? 1 : 0}>
-          held: the screen keeps its frame
+          {t('held: the screen keeps its frame')}
         </text>
         {LANDINGS.map((ms) => (
           <g key={ms} opacity={ms <= now ? 1 : 0}>
@@ -1436,11 +1456,11 @@ export function LandingBatch() {
             rx="6"
           />
           <text x="425" y="326" textAnchor="middle" style={TINY}>
-            one frame
+            {t('one frame')}
           </text>
         </g>
         <text x="150" y="346" style={TINY}>
-          the effect waits for the answers it reads, then runs
+          {t('the effect waits for the answers it reads, then runs')}
         </text>
         <rect
           x={526}
@@ -1491,6 +1511,7 @@ function ModeSwitch<T extends string>({
   mode: T
   pick: (next: T) => void
 }) {
+  const t = useFigureText()
   return (
     <span className="paper-widget sa-controls">
       {modes.map((item) => (
@@ -1501,7 +1522,7 @@ function ModeSwitch<T extends string>({
           aria-pressed={item.id === mode}
           onClick={() => pick(item.id)}
         >
-          {item.label}
+          {t(item.label)}
         </button>
       ))}
     </span>
@@ -1510,6 +1531,7 @@ function ModeSwitch<T extends string>({
 
 /** A fast and a slow async source read one signal. The slow one can be deferred. */
 export function DeferredTimeline() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(DEFER_STEPS.length, 1800)
   const [mode, setMode] = useState<'memo' | 'deferred'>('deferred')
   const deferred = mode === 'deferred'
@@ -1560,7 +1582,10 @@ export function DeferredTimeline() {
         className="sa-fig"
         viewBox="0 0 640 330"
         role="img"
-        aria-label={`Code: a signal period, a fast async memo of 20 ms and a slow async source of 200 ms that both read period, then setPeriod(2). The slow source is ${deferred ? 'createDeferred' : 'createMemo'}. With createMemo, both widgets keep period 1 and change together at 202 ms. With createDeferred, the fast widget changes at 23 ms and the slow one at 202 ms.`}
+        aria-label={t(
+          'Code: a signal period, a fast async memo of 20 ms and a slow async source of 200 ms that both read period, then setPeriod(2). The slow source is {kind}. With createMemo, both widgets keep period 1 and change together at 202 ms. With createDeferred, the fast widget changes at 23 ms and the slow one at 202 ms.',
+          { kind: deferred ? 'createDeferred' : 'createMemo' },
+        )}
       >
         <CodePanel x={10} y={6} w={620} lines={lines} active={active} />
 
@@ -1611,7 +1636,7 @@ export function DeferredTimeline() {
           ring={step === 2}
         />
         <text x="525" y="208" textAnchor="middle" style={TINY} opacity={held ? 1 : 0}>
-          held: the change waits for slow
+          {t('held: the change waits for slow')}
         </text>
 
         <Status y={318}>
@@ -1638,6 +1663,7 @@ const SAVE_STEPS = ['save(5)', 'in flight', 'answer']
 
 /** createOptimistic and an action, when the server rejects and when it accepts. */
 export function OptimisticAction() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(SAVE_STEPS.length, 1900)
   const [mode, setMode] = useState<'reject' | 'accept'>('reject')
   const rejects = mode === 'reject'
@@ -1688,7 +1714,7 @@ export function OptimisticAction() {
         className="sa-fig"
         viewBox="0 0 640 380"
         role="img"
-        aria-label="Code: an optimistic count over the saved value, and an action that sets count to n, yields api.save(n), then refreshes count. save(5) shows 5 on screen at once, as a guess, while the transaction is open. If the server rejects, the guess rolls back and the screen shows 0 again. If the server accepts, saved becomes 5, refresh reads it, and the guess becomes the committed value."
+        aria-label={t('Code: an optimistic count over the saved value, and an action that sets count to n, yields api.save(n), then refreshes count. save(5) shows 5 on screen at once, as a guess, while the transaction is open. If the server rejects, the guess rolls back and the screen shows 0 again. If the server accepts, saved becomes 5, refresh reads it, and the guess becomes the committed value.')}
       >
         <CodePanel
           x={10}
@@ -1739,7 +1765,7 @@ export function OptimisticAction() {
           opacity={step >= 1 ? 0.85 : 0.3}
         />
         <text className="fig-strong" x="575" y="180" textAnchor="middle" style={SMALL}>
-          server
+          {t('server')}
         </text>
         <g opacity={step === 1 ? 1 : 0}>
           <Arrow d="M386 200H524" />
@@ -1750,7 +1776,7 @@ export function OptimisticAction() {
         <g opacity={answered ? 1 : 0}>
           <Arrow d="M524 222H386" dashed />
           <text x="455" y="240" textAnchor="middle" style={TINY}>
-            {rejects ? 'rejects: server said no' : 'ok'}
+            {t(rejects ? 'rejects: server said no' : 'ok')}
           </text>
         </g>
 

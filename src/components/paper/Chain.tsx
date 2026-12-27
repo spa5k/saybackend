@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper, HandNote, MARKS } from './Figure'
 import type { MarkName } from './Figure'
 import type { ReactNode } from 'react'
@@ -38,6 +40,7 @@ function wrap(label: string, max: number) {
 
 /** A request path: a row of blocks with an arrow from each one to the next. */
 export function Chain({ title, steps, note, caption }: Props) {
+  const t = useFigureText()
   const width = Math.min(
     184,
     (WIDTH - 20 - GAP * (steps.length - 1)) / steps.length,
@@ -59,7 +62,7 @@ export function Chain({ title, steps, note, caption }: Props) {
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label={`${title}. ${steps.map((step) => step.label).join(', then ')}.`}
+        aria-label={`${title}. ${steps.map((step) => step.label).join(t(', then '))}.`}
       >
         <GraphPaper width={WIDTH} height={height} bleed={30} />
         <g filter="url(#pp-marker)">

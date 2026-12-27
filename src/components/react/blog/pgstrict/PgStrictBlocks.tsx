@@ -1,4 +1,6 @@
 import { useRef, useState } from "react";
+
+import { richText, useFigureText } from "@/lib/figureText";
 import { useShikiHighlight } from "../useShikiHighlight";
 import "./pgstrict-blocks.css";
 
@@ -9,6 +11,7 @@ function SqlEditor({
   value: string;
   onChange: (v: string) => void;
 }) {
+  const t = useFigureText();
   const lines = useShikiHighlight(value, "sql");
   const preRef = useRef<HTMLPreElement>(null);
 
@@ -44,7 +47,7 @@ function SqlEditor({
         onScroll={syncScroll}
         spellCheck={false}
         rows={7}
-        aria-label="SQL query"
+        aria-label={t("SQL query")}
       />
     </div>
   );
@@ -111,7 +114,11 @@ function evaluate(
   hasWhere: boolean,
   updateMode: StrictMode,
   deleteMode: StrictMode,
-): { result: CheckResult; message: string } {
+): {
+  result: CheckResult;
+  message: string;
+  values?: Record<string, string>;
+} {
   if (cmd === "OTHER") {
     return {
       result: "pass",
@@ -121,7 +128,8 @@ function evaluate(
   if (hasWhere) {
     return {
       result: "pass",
-      message: `${cmd} has a top-level WHERE clause — pg_strict allows it.`,
+      message: "{cmd} has a top-level WHERE clause — pg_strict allows it.",
+      values: { cmd },
     };
   }
   const mode = cmd === "UPDATE" ? updateMode : deleteMode;
@@ -129,7 +137,8 @@ function evaluate(
   if (mode === "off")
     return {
       result: "pass",
-      message: `${guc} = 'off' — missing WHERE is allowed.`,
+      message: "{guc} = 'off' — missing WHERE is allowed.",
+      values: { guc },
     };
   if (mode === "warn")
     return {
@@ -209,27 +218,35 @@ function ModeToggle({
 // ─── PgStrictPlayground ───────────────────────────────────────────────────────
 
 export function PgStrictPlayground() {
+  const t = useFigureText();
   const [sql, setSql] = useState(PRESETS[0].sql);
   const [updateMode, setUpdateMode] = useState<StrictMode>("on");
   const [deleteMode, setDeleteMode] = useState<StrictMode>("on");
 
   const { cmd, hasWhere } = parseSqlCommand(sql);
-  const { result, message } = evaluate(cmd, hasWhere, updateMode, deleteMode);
+  const { result, message, values } = evaluate(
+    cmd,
+    hasWhere,
+    updateMode,
+    deleteMode,
+  );
 
   return (
     <section
       className="paper-widget pgs-playground not-typography"
-      aria-label="pg_strict Playground"
+      aria-label={t("pg_strict Playground")}
     >
-      <h3>pg_strict Playground</h3>
+      <h3>{t("pg_strict Playground")}</h3>
       <p>
-        Configure the extension and try your own SQL. The check mirrors what{" "}
-        <code>post_parse_analyze_hook</code> reads from the query tree —
-        including CTE edge cases.
+        {richText(
+          t(
+            "Configure the extension and try your own SQL. The check mirrors what `post_parse_analyze_hook` reads from the query tree — including CTE edge cases.",
+          ),
+        )}
       </p>
 
-      <div className="pgs-presets" role="group" aria-label="Preset queries">
-        <span className="pgs-presets-label">Presets</span>
+      <div className="pgs-presets" role="group" aria-label={t("Preset queries")}>
+        <span className="pgs-presets-label">{t("Presets")}</span>
         <div className="pgs-presets-buttons">
           {PRESETS.map((p) => (
             <button
@@ -238,7 +255,7 @@ export function PgStrictPlayground() {
               className={sql === p.sql ? "is-active" : ""}
               onClick={() => setSql(p.sql)}
             >
-              {p.label}
+              {t(p.label)}
             </button>
           ))}
         </div>
@@ -253,7 +270,7 @@ export function PgStrictPlayground() {
 
         {/* Config + result */}
         <div className="pgs-config-panel">
-          <div className="pgs-panel-header">Configuration</div>
+          <div className="pgs-panel-header">{t("Configuration")}</div>
           <div className="pgs-config-body">
             <ModeToggle
               label="require_where_on_update"
@@ -269,11 +286,11 @@ export function PgStrictPlayground() {
 
           <div className={`pgs-result pgs-result-${result}`}>
             <div className="pgs-result-badge">
-              {result === "pass" && "✓ PASS"}
-              {result === "warn" && "⚠ WARN"}
-              {result === "block" && "✗ BLOCKED"}
+              {result === "pass" && t("✓ PASS")}
+              {result === "warn" && t("⚠ WARN")}
+              {result === "block" && t("✗ BLOCKED")}
             </div>
-            <p className="pgs-result-message">{message}</p>
+            <p className="pgs-result-message">{t(message, values)}</p>
             {cmd !== "OTHER" && (
               <div className="pgs-result-details">
                 <span>
@@ -295,9 +312,11 @@ export function PgStrictPlayground() {
       </div>
 
       <p className="pgs-footnote">
-        WHERE inside a CTE does not satisfy the top-level{" "}
-        <code>jointree→quals</code> check — only a WHERE on the UPDATE/DELETE
-        itself counts.
+        {richText(
+          t(
+            "WHERE inside a CTE does not satisfy the top-level `jointree→quals` check — only a WHERE on the UPDATE/DELETE itself counts.",
+          ),
+        )}
       </p>
     </section>
   );

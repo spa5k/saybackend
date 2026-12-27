@@ -111,16 +111,16 @@ La correspondance ne porte pas sur le prompt entier. Elle se fait bloc par bloc.
       ],
     },
     {
-      label: "Nouvelle requête",
+      label: "Nouvelle\nrequête",
       blocks: [
         { text: "mêmes tokens", mark: "lilac", sub: "h0 : réussite" },
-        { text: "1 token diffère", mark: "rose", sub: "nouveau hash : échec" },
-        { text: "mêmes tokens", mark: "rose", sub: "nouveau parent : échec" },
-        { text: "mêmes tokens", mark: "rose", sub: "nouveau parent : échec" },
+        { text: "1 token diffère", mark: "rose", sub: "hash : échec" },
+        { text: "mêmes tokens", mark: "rose", sub: "parent : échec" },
+        { text: "mêmes tokens", mark: "rose", sub: "parent : échec" },
       ],
     },
   ]}
-  notes={[{ row: 1, block: 2, side: "below", text: "mêmes tokens, mais le hash du parent a changé" }]}
+  notes={[{ row: 1, block: 2, side: "below", text: "mêmes tokens, mais\nle hash du parent a changé" }]}
 />
 
 <PrefixCacheWorkflow title="Comment une nouvelle requête réutilise le préfixe" caption="L’ordonnanceur hash le prompt de la requête, recherche les blocs déjà calculés, les touche pour qu’ils ne soient pas évincés, puis alloue la nouvelle queue." />
@@ -213,7 +213,7 @@ Claude Code est l’exemple le plus parlant parce qu’il met la stratégie par 
 <Chain
   title="Ordre des requêtes dans Claude Code : ce qui change le moins passe en premier"
   steps={[
-    { label: "Prompt système", mark: "lilac", sub: "Instructions centrales,\ndéfinitions d’outils, style de sortie\nChangements : chargement des outils, mise à jour de la CLI" },
+    { label: "Prompt système", mark: "lilac", sub: "Instructions centrales,\ndéfinitions d’outils, style de sortie\nChangements : chargement des outils,\nmise à jour de la CLI" },
     { label: "Contexte projet", mark: "blue", sub: "CLAUDE.md, mémoire automatique, règles\nChangements : début de session,\nclear ou compaction" },
     { label: "Conversation", mark: "amber", sub: "Messages et résultats d’outils\nChangements : à chaque tour" },
   ]}
@@ -327,7 +327,7 @@ pi traite le problème des sessions longues par la compaction. L’auto-compacti
     { label: "Tour 1", note: "Le caching est géré par le fournisseur.", blocks: [{ text: "système", mark: "amber" }, { text: "msg 1", mark: "amber" }] },
     { label: "Tour 2", note: "L’historique ajouté réutilise le préfixe.", blocks: [{ text: "système", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "amber" }, { text: "msg 2", mark: "amber" }] },
     { label: "Tour 3", note: "Le contexte croît vers la limite de la fenêtre.", blocks: [{ text: "système", mark: "lilac" }, { text: "msg 1", mark: "lilac" }, { text: "réponse 1", mark: "lilac" }, { text: "msg 2", mark: "lilac" }, { text: "réponse 2", mark: "amber" }, { text: "msg 3", mark: "amber" }] },
-    { label: "Tour 4 : /compact", note: "Le préfixe est reconstruit à partir du résumé et des messages conservés. Les écritures de cache sont désactivées pour la requête de compaction.", blocks: [{ text: "système", mark: "lilac" }, { text: "résumé", mark: "amber" }, { text: "msgs conservés", mark: "amber" }] },
+    { label: "Tour 4 : /compact", note: "Le préfixe est refait avec le résumé et les messages conservés. Cet appel n’écrit pas dans le cache.", blocks: [{ text: "système", mark: "lilac" }, { text: "résumé", mark: "amber" }, { text: "msgs conservés", mark: "amber" }] },
   ]}
   legend={[
     { label: "Lu depuis le cache", mark: "lilac" },

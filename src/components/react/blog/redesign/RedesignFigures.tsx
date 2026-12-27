@@ -4,6 +4,7 @@ import { FooterArt } from '@/components/paper/FooterArt'
 import type { FooterKind } from '@/components/paper/FooterArt'
 import { SceneArt } from '@/components/paper/SceneArt'
 import { sceneOf } from '@/components/paper/scenes'
+import { useFigureText } from '@/lib/figureText'
 
 const SHEET_W = 128
 const SHEET_H = 150
@@ -17,12 +18,13 @@ const sheets = [
 
 /** The three layers of the design, apart and then together. */
 export function ThreeLayers() {
+  const t = useFigureText()
   return (
     <Figure bleed title="Every figure is three layers">
       <svg
         viewBox="0 0 640 230"
         role="img"
-        aria-label="Three sheets side by side: paper with faint plus marks, two flat marker bars, and one handwritten pen note with an arrow. A fourth sheet shows the three together as a finished figure."
+        aria-label={t('Three sheets side by side: paper with faint plus marks, two flat marker bars, and one handwritten pen note with an arrow. A fourth sheet shows the three together as a finished figure.')}
       >
         {sheets.map((sheet, index) => (
           <g key={sheet.label}>
@@ -74,7 +76,7 @@ export function ThreeLayers() {
                   y={SHEET_Y + 62}
                   transform={`rotate(-4 ${sheet.x + 62} ${SHEET_Y + 62})`}
                 >
-                  the result
+                  {t('the result')}
                 </text>
                 <path
                   className="ink-stroke"
@@ -93,7 +95,7 @@ export function ThreeLayers() {
               y={SHEET_Y + SHEET_H + 24}
               textAnchor="middle"
             >
-              {sheet.label}
+              {t(sheet.label)}
             </text>
             {index < sheets.length - 1 ? (
               <text
@@ -130,6 +132,7 @@ const stages = [
 
 /** One rectangle through the two steps of the marker filter, at 2x. */
 export function MarkerEdge() {
+  const t = useFigureText()
   return (
     <Figure
       bleed
@@ -139,7 +142,7 @@ export function MarkerEdge() {
       <svg
         viewBox="0 0 640 190"
         role="img"
-        aria-label="The same blue rectangle three times. First with a flat fill. Second with fine grain that removes some ink. Third with the grain and an uneven, hand-drawn edge."
+        aria-label={t('The same blue rectangle three times. First with a flat fill. Second with fine grain that removes some ink. Third with the grain and an uneven, hand-drawn edge.')}
       >
         <defs>
           <filter
@@ -182,10 +185,10 @@ export function MarkerEdge() {
               />
             </g>
             <text className="fig-strong" x={stage.x} y="148">
-              {`${index + 1}. ${stage.label}`}
+              {`${index + 1}. ${t(stage.label)}`}
             </text>
             <text x={stage.x} y="166">
-              {stage.detail}
+              {t(stage.detail)}
             </text>
           </g>
         ))}
@@ -204,12 +207,13 @@ const subjects: Array<{ name: string; mark: MarkName }> = [
 
 /** The colour a post gets from its subject. */
 export function SubjectColours() {
+  const t = useFigureText()
   return (
     <Figure title="One colour per subject">
       <svg
         viewBox="0 0 640 110"
         role="img"
-        aria-label="Five marker squares with their subjects: blue for Go, teal for Postgres, amber for agents, green for web, and sand for all other posts."
+        aria-label={t('Five marker squares with their subjects: blue for Go, teal for Postgres, amber for agents, green for web, and sand for all other posts.')}
       >
         {subjects.map((subject, index) => (
           <g key={subject.name}>
@@ -227,7 +231,7 @@ export function SubjectColours() {
               y="92"
               textAnchor="middle"
             >
-              {subject.name}
+              {t(subject.name)}
             </text>
           </g>
         ))}
@@ -261,6 +265,7 @@ const wall = [
 
 /** Six post drawings in a grid, edge to edge. Each one follows the pointer. */
 export function SceneWall() {
+  const t = useFigureText()
   return (
     <figure className="scene-band scene-wall not-typography">
       <div className="scene-wall-grid">
@@ -269,13 +274,13 @@ export function SceneWall() {
           return scene ? (
             <div key={item.slug} className="scene-wall-cell">
               <SceneArt scene={scene} />
-              <span className="hand">{item.label}</span>
+              <span className="hand">{t(item.label)}</span>
             </div>
           ) : null
         })}
       </div>
       <figcaption className="fig-caption">
-        Six posts, six drawings. Move the pointer across one.
+        {t('Six posts, six drawings. Move the pointer across one.')}
       </figcaption>
     </figure>
   )
@@ -285,13 +290,14 @@ const footers: Array<FooterKind> = ['ridges', 'contours']
 
 /** Two of the three site footers, at full width. */
 export function FooterBand() {
+  const t = useFigureText()
   return (
     <figure className="scene-band not-typography">
       {footers.map((kind) => (
         <FooterArt key={kind} kind={kind} />
       ))}
       <figcaption className="fig-caption">
-        Two of the three site footers: ridges and contours.
+        {t('Two of the three site footers: ridges and contours.')}
       </figcaption>
     </figure>
   )

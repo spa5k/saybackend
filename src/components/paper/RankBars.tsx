@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper, HandNote, MARKS, formatValue } from './Figure'
 import type { MarkName } from './Figure'
 import type { ReactNode } from 'react'
@@ -42,6 +44,7 @@ export function RankBars({
   mono = false,
   caption,
 }: Props) {
+  const t = useFigureText()
   const rowHeight = rows.some((row) => row.sub) ? ROW + 22 : ROW
   const height = rows.length * rowHeight + 24
   const max = Math.max(...rows.map((row) => row.value))
@@ -57,7 +60,7 @@ export function RankBars({
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label={`${title}${unit ? `, in ${unit}` : ''}. ${rows
+        aria-label={`${title}${unit ? t(', in {unit}', { unit }) : ''}. ${rows
           .map((row) => `${row.label}: ${formatValue(row.value)}`)
           .join('. ')}.`}
       >

@@ -12,6 +12,7 @@ type Block = {
 type Props = {
   title: string
   rows: Array<{
+    /** Use "\n" for a line break. Not with `stacked`. */
     label: string
     blocks: Array<Block>
     /** A line of small text under the row. Needs `stacked`. */
@@ -80,14 +81,24 @@ export function BlockRows({
         <GraphPaper width={WIDTH} height={height} bleed={30} />
         {rows.map((row, rowIndex) => (
           <g key={row.label}>
-            <text
-              className="fig-strong"
-              x={stacked ? left : LEFT - 12}
-              y={stacked ? y(rowIndex) - 8 : y(rowIndex) + BLOCK_H / 2 + 4}
-              textAnchor={stacked ? 'start' : 'end'}
-            >
-              {row.label}
-            </text>
+            {row.label.split('\n').map((line, index, lines) => (
+              <text
+                key={line}
+                className="fig-strong"
+                x={stacked ? left : LEFT - 12}
+                y={
+                  stacked
+                    ? y(rowIndex) - 8
+                    : y(rowIndex) +
+                      BLOCK_H / 2 +
+                      4 +
+                      (index - (lines.length - 1) / 2) * 14
+                }
+                textAnchor={stacked ? 'start' : 'end'}
+              >
+                {line}
+              </text>
+            ))}
             {stacked && row.note ? (
               <text x={left} y={y(rowIndex) + BLOCK_H + 16}>
                 {row.note}

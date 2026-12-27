@@ -162,7 +162,7 @@ Mon premier réflexe pour le parsing fut **Tree-sitter**. C’est moderne, rapid
       at: "Executor",
       name: "ExecutorRun_hook",
       verdict: "abandoned",
-      steps: ['Donner le texte SQL à tree-sitter', 'Problèmes de compilation et d’édition de liens'],
+      steps: ['Donner le texte SQL à tree-sitter', 'Problèmes de compilation et de linkage'],
       result: "Abandonné",
     },
   ]}
@@ -355,7 +355,7 @@ Cela signifie qu’une clause `WHERE` à l’intérieur d’un CTE ne compte **p
       at: "Analyzer",
       name: "post_parse_analyze_hook",
       verdict: "correct",
-      steps: ['Lire l’arbre de la requête', 'Pas de WHERE : bloquer. WHERE : continuer.'],
+      steps: ['Lire l’arbre de la requête', 'Sans WHERE : bloquer. Avec : continuer.'],
       result: "Parsée une seule fois",
     },
   ]}

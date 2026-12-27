@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure } from './Figure'
 import type { ReactNode } from 'react'
 
@@ -35,6 +37,7 @@ function Squares({
   filled: number
   label: string
 }) {
+  const t = useFigureText()
   const rows = Math.ceil(total / columns)
   // One filled square reads better away from the corner.
   const single =
@@ -43,7 +46,11 @@ function Squares({
     <svg
       viewBox={`0 0 ${columns * 16} ${rows * 16}`}
       role="img"
-      aria-label={`${label}: ${filled} of ${total} squares are filled`}
+      aria-label={t('{label}: {filled} of {total} squares are filled', {
+        label,
+        filled,
+        total,
+      })}
     >
       <g filter="url(#pp-marker)">
         {Array.from({ length: total }, (_, index) => {

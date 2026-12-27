@@ -113,13 +113,13 @@ CodeRabbitが2つ目のAIレビューを担当しました。各指摘は自動�
 `Logger.LogAttrs` に切り替え、上限付きの `[]slog.Attr` バッファを再利用するようにしました。ハンドラは通常どおり `slog.Attr` 値を受け取りますが、アダプタはもはや各値を `any` にボックス化しません。
 
 <BeforeAfterBars
-  title="slog writes"
+  title="slog の書き込み"
   unit="ns/op"
   data={[
-    { label: "Small write", before: 1079, after: 628 },
-    { label: "Medium write", before: 2153, after: 1246 },
+    { label: "小さい書き込み", before: 1079, after: 628 },
+    { label: "中くらいの書き込み", before: 2153, after: 1246 },
   ]}
-  caption="Allocations: 7 → 1 for the small write, 18 → 1 for the medium write. Bytes: 336 → 48 and 1,297 → 480."
+  caption="アロケーション: 小さい書き込みで 7 → 1、中くらいの書き込みで 18 → 1。バイト数: 336 → 48 と 1,297 → 480。"
 />
 
 アロケーション数は後のレビュー実行でも正確に再現しました。タイミングはGoのバージョンやマシンの状態によって変動したため、持続的な成果として重要なのは、取り除かれたアロケーション処理の方です。
@@ -135,11 +135,11 @@ CodeRabbitが2つ目のAIレビューを担当しました。各指摘は自動�
 すでに検証済みのマップを再利用する、内部向けの読み取り専用高速パスを追加しました。公開関数は今も分離されたコピーを作ります。
 
 <ShareBars
-  title="Operation finish with policies"
+  title="ポリシーありのオペレーション完了"
   rows={[
-    { label: "Time", before: 881, after: 597, unit: "ns" },
-    { label: "Allocations", before: 17, after: 9 },
-    { label: "Bytes", before: 2352, after: 976, unit: "B" },
+    { label: "時間", before: 881, after: 597, unit: "ns" },
+    { label: "アロケーション", before: 17, after: 9 },
+    { label: "バイト数", before: 2352, after: 976, unit: "B" },
   ]}
 />
 
@@ -164,15 +164,15 @@ CodeRabbitが2つ目のAIレビューを担当しました。各指摘は自動�
 新しいパスは要求されたドメインを正規化し、マップ検索を1回だけ行います。エイリアスと不正な値に関するルールはそのまま維持しています。
 
 <BeforeAfterBars
-  title="Policy lookup"
+  title="ポリシーの検索"
   unit="ns/op"
   data={[
-    { label: "1 policy", before: 407, after: 376 },
-    { label: "16 policies", before: 591, after: 387 },
-    { label: "128 policies", before: 1842, after: 395 },
+    { label: "1 ポリシー", before: 407, after: 376 },
+    { label: "16 ポリシー", before: 591, after: 387 },
+    { label: "128 ポリシー", before: 1842, after: 395 },
   ]}
-  notes={{ "128 policies": "flat now" }}
-  caption="7% faster with 1 policy, 34% with 16 policies, and 79% with 128 policies."
+  notes={{ "128 ポリシー": "今は一定" }}
+  caption="1 ポリシーで 7%、16 ポリシーで 34%、128 ポリシーで 79% 高速化。"
 />
 
 重要なのは結果の形状です。ポリシーマップが大きくなっても、ファイナライズは実質的に定数時間になりました。
@@ -205,14 +205,14 @@ CodeRabbitが2つ目のAIレビューを担当しました。各指摘は自動�
 標準ライブラリの `math/rand/v2` の乱数源に置き換えたところ、トレードオフが変化しました:
 
 <BeforeAfterBars
-  title="Sampler"
+  title="サンプラー"
   unit="ns/op"
   data={[
-    { label: "Parallel", before: 42, after: 1.3 },
-    { label: "Serial", before: 3.12, after: 6.66 },
+    { label: "並列", before: 42, after: 1.3 },
+    { label: "直列", before: 3.12, after: 6.66 },
   ]}
-  notes={{ Serial: "slower:\naccepted" }}
-  caption="Parallel: more than 30× faster. Serial: about 2.1× slower."
+  notes={{ "直列": "遅くなる:\n許容" }}
+  caption="並列: 30 倍以上高速。直列: 約 2.1 倍低速。"
 />
 
 シリアルのマイクロベンチマークが退行することは受け入れました。リクエストミドルウェアは並行であり、共有アトミック状態がスケーリングの限界だったからです。整数しきい値の代替案は新しいパスを3%未満しか改善しなかったため、コードを追加するのは見送りました。
@@ -233,24 +233,24 @@ CodeRabbitが2つ目のAIレビューを担当しました。各指摘は自動�
 
 <BeforeAfterBars
   bleed
-  title="Filtered log writes, medium event"
+  title="フィルタされたログ書き込み、中くらいのイベント"
   unit="ns/op"
   data={[
     { label: "slog", before: 163, after: 3.39 },
     { label: "zap", before: 354, after: 24.3 },
     { label: "zerolog", before: 237, after: 3.07 },
   ]}
-  notes={{ zerolog: "the headline\nnumber" }}
-  caption="The zerolog path uses 0 B and 0 allocations. A zerolog Warn write that is not filtered went from 271 ns to 157 ns, 42% faster."
+  notes={{ zerolog: "最大の\n注目値" }}
+  caption="zerolog の経路は 0 B、0 アロケーションです。フィルタされない zerolog の Warn 書き込みは 271 ns から 157 ns になり、42% 高速化しました。"
   card={{
-    title: "Most of the gain is skipped work",
-    body: "Adapters check the filter before they convert fields.",
+    title: "改善の大半は省いた仕事",
+    body: "アダプタはフィールドを変換する前にフィルタを確認します。",
   }}
 />
 
 `zerolog` の作業では正しさの問題も修正しました。アダプタは実際のイベントを作る前に、未使用のInfoイベントを作成していました。この余分なイベントがサンプリング判定を1回消費していたのです。これを取り除くことで速度が向上し、出力イベントごとに1回の判定という動作も回復しました。
 
-<NumberBand value="77×" note="most of the gain is skipped work">
+<NumberBand value="77×" note="改善の大半は省いた仕事">
   フィルタされるログ書き込みは、今やほぼ即座に返ります。
 </NumberBand>
 

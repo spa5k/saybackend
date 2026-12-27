@@ -235,8 +235,8 @@ adaptadores de logger.
     "integration/fiber (v2)",
     "integration/fiberv3 (v3)",
   ].map((label) => ({ label, values: [true, true, true] }))}
-  note="all 15 pairs work"
-  caption="Every router can switch logger without a change to the domain handlers."
+  note="las 15 combinaciones funcionan"
+  caption="Cualquier router puede cambiar de logger sin tocar los handlers de dominio."
 />
 
 ### Integraciones de routers
@@ -257,39 +257,39 @@ Eso le da 15 combinaciones de router/logger sin cambiar sus handlers de
 dominio.
 
 <BlockRows
-  title="The event grows during the request"
-  description="Four steps. Start: the middleware captures the request fields. Enrich: handlers add user and business fields. Finalize: status, duration, and error fields are added. Emit: the adapter writes the complete event one time."
+  title="El evento crece durante la petición"
+  description="Cuatro pasos. Inicio: el middleware captura los campos de la petición. Enriquecer: los handlers añaden los campos de usuario y de negocio. Finalizar: se añaden los campos de estado, duración y error. Emitir: el adaptador escribe el evento completo una sola vez."
   rows={[
-    { label: "Start", blocks: [{ text: "request", mark: "blue", sub: "method, path, route" }] },
+    { label: "Inicio", blocks: [{ text: "petición", mark: "blue", sub: "method, path, route" }] },
     {
-      label: "Enrich",
+      label: "Enriquecer",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac", sub: "user, tenant" },
-        { text: "business", mark: "sage", sub: "feature, payload" },
+        { text: "petición", mark: "blue" },
+        { text: "usuario", mark: "lilac", sub: "user, tenant" },
+        { text: "negocio", mark: "sage", sub: "feature, payload" },
       ],
     },
     {
-      label: "Finalize",
+      label: "Finalizar",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber", sub: "status, ms, error" },
+        { text: "petición", mark: "blue" },
+        { text: "usuario", mark: "lilac" },
+        { text: "negocio", mark: "sage" },
+        { text: "resultado", mark: "amber", sub: "status, ms, error" },
       ],
     },
     {
-      label: "Emit",
+      label: "Emitir",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber" },
+        { text: "petición", mark: "blue" },
+        { text: "usuario", mark: "lilac" },
+        { text: "negocio", mark: "sage" },
+        { text: "resultado", mark: "amber" },
       ],
     },
   ]}
-  notes={[{ row: 3, block: 3, text: "written once" }]}
-  caption="The adapter writes one event to slog, zap, or zerolog."
+  notes={[{ row: 3, block: 3, text: "se escribe una vez" }]}
+  caption="El adaptador escribe un evento en slog, zap o zerolog."
 />
 
 ## Muestreo sin perder incidentes
@@ -315,14 +315,14 @@ mw := stdhc.Middleware(hc.Config{
 <SamplingTrap client:load />
 
 <KeepRows
-  title="What the sampler chain above keeps"
+  title="Lo que conserva la cadena de samplers anterior"
   rows={[
-    { label: "Errors and 5xx", kept: 1, mark: "rose" },
-    { label: "/admin and /checkout", kept: 1, mark: "amber" },
-    { label: "Slower than 500 ms", kept: 1, mark: "blue" },
-    { label: "Healthy traffic", kept: 0.05, mark: "lilac" },
+    { label: "Errores y 5xx", kept: 1, mark: "rose" },
+    { label: "/admin y /checkout", kept: 1, mark: "amber" },
+    { label: "Más de 500 ms", kept: 1, mark: "blue" },
+    { label: "Tráfico sano", kept: 0.05, mark: "lilac" },
   ]}
-  caption="Keep incidents at 100%. Control the cost on healthy traffic."
+  caption="Conserva el 100% de los incidentes. Controla el costo en el tráfico sano."
 />
 
 ## Instantánea de los benchmarks
@@ -366,5 +366,5 @@ go get github.com/happytoolin/happycontext/integration/std
 <GitHubRepoCard
   repo="happytoolin/happycontext"
   title="happytoolin/happycontext"
-  description="Wide logging for Go: one canonical event per request, with router + logger adapters."
+  description="Wide logging para Go: un evento canónico por petición, con adaptadores de router y de logger."
 />

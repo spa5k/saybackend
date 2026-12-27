@@ -141,7 +141,7 @@ O objetivo aqui era simples: consigo ver a string SQL e parar a execução?
     {
       at: "Executor",
       name: "ExecutorRun_hook",
-      verdict: "falho",
+      verdict: "flawed",
       steps: ['Extrair o texto-fonte da consulta', 'É UPDATE ou DELETE?', 'Sim: logar "eu vejo você"'],
     },
   ]}
@@ -161,7 +161,7 @@ Meu primeiro instinto para o parse foi **Tree-sitter**. É moderno, rápido e eu
     {
       at: "Executor",
       name: "ExecutorRun_hook",
-      verdict: "abandonado",
+      verdict: "abandoned",
       steps: ['Passar o texto SQL ao tree-sitter', 'Problemas de build e de linkedição'],
       result: "Abandonado",
     },
@@ -208,7 +208,7 @@ impl QueryAnalyzer {
     {
       at: "Executor",
       name: "ExecutorRun_hook",
-      verdict: "falho",
+      verdict: "flawed",
       steps: ['Extrair o sourceText', 'sqlparser faz o parse de novo', 'Construir um AST externo', 'Sem WHERE: bloquear a consulta'],
     },
   ]}
@@ -261,7 +261,7 @@ Isso resolveu a **corretude**. Casos extremos como `DELETE ... USING` ou CTEs co
     {
       at: "Executor",
       name: "ExecutorRun_hook",
-      verdict: "lento",
+      verdict: "slow",
       steps: ['Analisar a consulta de novo', 'Checar a cláusula WHERE', 'Bloquear a consulta'],
       result: "Correto, mas cada consulta é analisada duas vezes",
     },
@@ -354,8 +354,8 @@ Isso significa que uma cláusula `WHERE` dentro de um CTE **não** conta. Um `WH
     {
       at: "Analyzer",
       name: "post_parse_analyze_hook",
-      verdict: "correto",
-      steps: ['Ler a árvore da consulta', 'Sem WHERE: bloqueia. Com WHERE: continua.'],
+      verdict: "correct",
+      steps: ['Ler a árvore da consulta', 'Sem WHERE: bloqueia. Com: continua.'],
       result: "Analisado uma vez",
     },
   ]}

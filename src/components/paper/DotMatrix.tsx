@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper, HandNote, MARKS } from './Figure'
 import type { MarkName } from './Figure'
 import type { ReactNode } from 'react'
@@ -18,6 +20,7 @@ const ROW = 34
 
 /** A yes/no grid: a filled marker square means yes. */
 export function DotMatrix({ title, columns, rows, note, caption }: Props) {
+  const t = useFigureText()
   const step = (WIDTH - LABEL - 20) / columns.length
   const height = TOP + rows.length * ROW + (note ? 38 : 8)
   const x = (index: number) => LABEL + 10 + step * (index + 0.5)
@@ -30,11 +33,11 @@ export function DotMatrix({ title, columns, rows, note, caption }: Props) {
         aria-label={`${title}. ${rows
           .map(
             (row) =>
-              `${row.label}: ${
+              `${t(row.label)}: ${
                 columns
                   .filter((_, index) => row.values[index])
                   .map((column) => column.label.replace('\n', ' '))
-                  .join(', ') || 'none'
+                  .join(', ') || t('none')
               }`,
           )
           .join('. ')}.`}
@@ -58,7 +61,7 @@ export function DotMatrix({ title, columns, rows, note, caption }: Props) {
           return (
             <g key={row.label}>
               <text x={LABEL} y={y + 17} textAnchor="end">
-                {row.label}
+                {t(row.label)}
               </text>
               <g filter="url(#pp-marker)">
                 {row.values.map((value, index) => (

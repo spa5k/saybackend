@@ -256,7 +256,7 @@ const save = action(function* (n: number) {
     { label: "1.9 リストアプリ", value: 7.1 },
     { label: "2.0 カウンター", value: 11.8, mark: "lilac" },
     { label: "2.0 リスト、非同期 memo のみ", value: 16.0, mark: "lilac" },
-    { label: "2.0 リストアプリ", value: 37.4, mark: "rose", note: "1.9 のアプリの 5.3 倍" },
+    { label: "2.0 リストアプリ", value: 37.4, mark: "rose", note: "1.9 の\n5.3 倍" },
   ]}
   caption="同じ 5 つのビルドの raw と brotli のサイズ：11.4 / 4.1、17.9 / 6.5、29.0 / 10.9、39.4 / 14.7、そして 99.3 / 33.8 KB。"
 />
@@ -272,7 +272,7 @@ const save = action(function* (n: number) {
 
 <BeforeAfterBars
   title="1,000 行のサーバーレンダリング"
-  unit="microseconds"
+  unit="マイクロ秒"
   beforeLabel="Solid 1.9"
   afterLabel="Solid 2.0"
   data={[

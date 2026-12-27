@@ -1,6 +1,8 @@
 import { CheckCircle, Info, Lightbulb, Warning } from '@phosphor-icons/react'
 import type { PropsWithChildren } from 'react'
 
+import { useFigureText } from '@/lib/figureText'
+
 const CALLOUT_PRESENTATION = {
   default: { label: 'Tip', Icon: Lightbulb },
   info: { label: 'Note', Icon: Info },
@@ -18,6 +20,7 @@ export default function Callout({
   title?: string
   type?: CalloutType
 }>) {
+  const t = useFigureText()
   const { label, Icon } = CALLOUT_PRESENTATION[type]
 
   return (
@@ -27,7 +30,7 @@ export default function Callout({
           <Icon size={17} weight="duotone" />
         </span>
         <span className="mdx-callout-heading">
-          <span className="mdx-callout-kind">{label}</span>
+          <span className="mdx-callout-kind">{t(label)}</span>
           {title ? <strong>{title}</strong> : null}
         </span>
       </header>

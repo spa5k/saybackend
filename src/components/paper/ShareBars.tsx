@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper } from './Figure'
 import type { ReactNode } from 'react'
 
@@ -40,6 +42,7 @@ export function ShareBars({
   afterLabel = 'After',
   caption,
 }: Props) {
+  const t = useFigureText()
   const height = rows.length * ROW + 12
   return (
     <Figure
@@ -56,9 +59,10 @@ export function ShareBars({
         aria-label={`${title}. ${rows
           .map(
             (row) =>
-              `${row.label}: ${format(row.before)} to ${format(row.after)}${
-                row.unit ? ` ${row.unit}` : ''
-              }`,
+              `${row.label}: ${t('{before} to {after}', {
+                before: format(row.before),
+                after: format(row.after),
+              })}${row.unit ? ` ${row.unit}` : ''}`,
           )
           .join('. ')}.`}
       >
@@ -113,8 +117,8 @@ export function ShareBars({
                 {row.note
                   ? row.note
                   : share < 1
-                    ? `${Math.round((1 - share) * 100)}% less`
-                    : `${Math.round((share - 1) * 100)}% more`}
+                    ? t('{n}% less', { n: Math.round((1 - share) * 100) })
+                    : t('{n}% more', { n: Math.round((share - 1) * 100) })}
               </text>
             </g>
           )

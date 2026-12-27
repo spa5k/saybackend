@@ -114,8 +114,8 @@ Output:
 **Attention à :** des termes découpés comme « segmen|tation » qui perdent leur sens.
 
 <TextChunks
-  title="Cookie-cutter: a cut every fixed number of characters"
-  description="One sentence cut into four chunks of a fixed size, with a small overlap. The first cut is in the middle of the word segmentation."
+  title="Emporte-pièce : une coupe tous les N caractères"
+  description="Une phrase découpée en quatre chunks de taille fixe, avec un petit chevauchement. La première coupe tombe au milieu du mot segmentation."
   lines={["Effective text segmentation acts as a cognitive aid for language models."]}
   chunks={[
     { line: 0, from: 0, to: 21, mark: "lilac" },
@@ -123,7 +123,7 @@ Output:
     { line: 0, from: 34, to: 55, mark: "amber" },
     { line: 0, from: 54, to: 72, mark: "sage" },
   ]}
-  note={{ text: "cut inside a word", line: 0, at: 21 }}
+  note={{ text: "coupe au milieu d'un mot", line: 0, at: 21 }}
 />
 
 ---
@@ -155,8 +155,8 @@ Output:
 ```
 
 <TextChunks
-  title="Natural breaks: a cut at each sentence end"
-  description="Three sentences. Each sentence is one chunk."
+  title="Ruptures naturelles : une coupe à la fin de chaque phrase"
+  description="Trois phrases. Chaque phrase est un chunk."
   lines={[
     "Modern NLP requires careful data preparation.",
     "Transformer models like BERT need clean input.",
@@ -167,7 +167,7 @@ Output:
     { line: 1, from: 0, to: 46, mark: "blue" },
     { line: 2, from: 0, to: 57, mark: "amber" },
   ]}
-  note={{ text: "each chunk is a full sentence", line: 2, at: 57 }}
+  note={{ text: "chaque chunk est une phrase complète", line: 2, at: 57 }}
 />
 ---
 
@@ -203,8 +203,8 @@ Output:
 ```
 
 <TextChunks
-  title="Structure-aware: a cut at each section"
-  description="A Markdown document cut into three chunks: the two headings at the top, the list under Authentication, and the Rate Limits section with its list."
+  title="Sensible à la structure : une coupe à chaque section"
+  description="Un document Markdown découpé en trois chunks : les deux titres du haut, la liste sous Authentication et la section Rate Limits avec sa liste."
   lines={[
     "## API Documentation",
     "### Authentication",
@@ -223,7 +223,7 @@ Output:
     { line: 5, from: 0, to: 21, mark: "amber" },
     { line: 6, from: 0, to: 33, mark: "amber" },
   ]}
-  note={{ text: "a heading stays with its list", line: 6, at: 33 }}
+  note={{ text: "un titre reste avec sa liste", line: 6, at: 33 }}
 />
 ---
 
@@ -255,8 +255,8 @@ Output:
 ```
 
 <TextChunks
-  title="Meaning-based: a cut where the idea changes"
-  description="Three sentences. Each one states a different idea, so each one is its own chunk."
+  title="Par le sens : une coupe là où l'idée change"
+  description="Trois phrases. Chacune exprime une idée différente, donc chacune forme son propre chunk."
   lines={[
     "Knowledge representation challenges AI systems.",
     "Vector databases enable semantic similarity searches.",
@@ -267,7 +267,7 @@ Output:
     { line: 1, from: 0, to: 53, mark: "blue" },
     { line: 2, from: 0, to: 56, mark: "amber" },
   ]}
-  note={{ text: "three ideas, three chunks", line: 2, at: 56 }}
+  note={{ text: "trois idées, trois chunks", line: 2, at: 56 }}
 />
 ---
 
@@ -307,8 +307,8 @@ Output:
 ```
 
 <TextChunks
-  title="Adaptive: the model groups blocks by type"
-  description="Three content blocks. The model puts the first and the third block in one group, technical concepts, and the second block in another group, implementation details."
+  title="Adaptatif : le modèle regroupe les blocs par type"
+  description="Trois blocs de contenu. Le modèle place le premier et le troisième bloc dans un groupe, concepts techniques, et le deuxième bloc dans un autre groupe, détails d'implémentation."
   lines={[
     "Neural networks require quality training data.",
     "Embedding models convert text to numerical vectors.",
@@ -323,27 +323,27 @@ Output:
     { label: "technical_concepts", mark: "lilac" },
     { label: "implementation_details", mark: "amber" },
   ]}
-  note={{ text: "grouped with block 1", line: 2, at: 54 }}
+  note={{ text: "regroupé avec le bloc 1", line: 2, at: 54 }}
 />
 ---
 
 ## **Choisir votre stratégie de chunking**
 
 <LevelRows
-  title="The five strategies compared"
+  title="Les cinq stratégies comparées"
   columns={[
-    { label: "Complexity", max: 4, mark: "blue" },
-    { label: "Context kept", max: 5, mark: "lilac" },
-    { label: "Cost", max: 4, mark: "amber" },
+    { label: "Complexité", max: 4, mark: "blue" },
+    { label: "Contexte conservé", max: 5, mark: "lilac" },
+    { label: "Coût", max: 4, mark: "amber" },
   ]}
   rows={[
-    { label: "Cookie-cutter", sub: "Quick prototypes", values: [1, 1, 1] },
-    { label: "Natural breaks", sub: "Articles and reports", values: [2, 4, 2] },
-    { label: "Structure-aware", sub: "Technical documentation", values: [2, 5, 2] },
-    { label: "Meaning-based", sub: "Research papers", values: [3, 5, 3] },
-    { label: "Adaptive", sub: "Enterprise knowledge systems", values: [4, 5, 4] },
+    { label: "Emporte-pièce", sub: "Prototypes rapides", values: [1, 1, 1] },
+    { label: "Ruptures naturelles", sub: "Articles et rapports", values: [2, 4, 2] },
+    { label: "Sensible à la structure", sub: "Documentation technique", values: [2, 5, 2] },
+    { label: "Par le sens", sub: "Articles de recherche", values: [3, 5, 3] },
+    { label: "Adaptatif", sub: "Bases de connaissances d'entreprise", values: [4, 5, 4] },
   ]}
-  caption="For adaptive chunking, use prompt caching to reduce the cost."
+  caption="Pour le chunking adaptatif, utilisez le prompt caching pour réduire le coût."
 />
 
 **Astuce de pro :** commencez simple et montez en puissance. La plupart des applications s'en sortent très bien avec la découpe aux ruptures naturelles, tandis que la doc technique profite des approches sensibles à la structure. Gardez le chunking adaptatif pour les systèmes critiques.

@@ -254,33 +254,33 @@ Cela vous donne 15 combinaisons routeur/logger sans changer vos handlers de doma
 
 <BlockRows
   title="L’événement grossit pendant la requête"
-  description="Quatre étapes. Start : le middleware capture les champs de la requête. Enrich : les handlers ajoutent les champs utilisateur et métier. Finalize : statut, durée et champs d’erreur sont ajoutés. Emit : l’adaptateur écrit l’événement complet une seule fois."
+  description="Quatre étapes. Début : le middleware capture les champs de la requête. Enrichir : les handlers ajoutent les champs utilisateur et métier. Finaliser : statut, durée et champs d’erreur sont ajoutés. Émettre : l’adaptateur écrit l’événement complet une seule fois."
   rows={[
-    { label: "Start", blocks: [{ text: "request", mark: "blue", sub: "method, path, route" }] },
+    { label: "Début", blocks: [{ text: "requête", mark: "blue", sub: "method, path, route" }] },
     {
-      label: "Enrich",
+      label: "Enrichir",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac", sub: "user, tenant" },
-        { text: "business", mark: "sage", sub: "feature, payload" },
+        { text: "requête", mark: "blue" },
+        { text: "utilisateur", mark: "lilac", sub: "user, tenant" },
+        { text: "métier", mark: "sage", sub: "feature, payload" },
       ],
     },
     {
-      label: "Finalize",
+      label: "Finaliser",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber", sub: "status, ms, error" },
+        { text: "requête", mark: "blue" },
+        { text: "utilisateur", mark: "lilac" },
+        { text: "métier", mark: "sage" },
+        { text: "résultat", mark: "amber", sub: "status, ms, error" },
       ],
     },
     {
-      label: "Emit",
+      label: "Émettre",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber" },
+        { text: "requête", mark: "blue" },
+        { text: "utilisateur", mark: "lilac" },
+        { text: "métier", mark: "sage" },
+        { text: "résultat", mark: "amber" },
       ],
     },
   ]}

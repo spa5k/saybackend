@@ -1,5 +1,6 @@
 import { Figure, GraphPaper, HandNote, MARKS } from '@/components/paper/Figure'
 import type { MarkName } from '@/components/paper/Figure'
+import { useFigureText } from '@/lib/figureText'
 
 type Props = {
   title?: string
@@ -36,6 +37,7 @@ function Span({
   y: number
   label: string
 }) {
+  const t = useFigureText()
   const start = x(from)
   const end = x(to) + BLOCK_W
   return (
@@ -46,7 +48,7 @@ function Span({
         filter="url(#pp-rule)"
       />
       <text className="fig-strong" x={start} y={y - 6}>
-        {label}
+        {t(label)}
       </text>
     </g>
   )
@@ -57,6 +59,7 @@ function Span({
  * the middle, the hash chain and the free queue under it.
  */
 export default function PrefixCacheStructure({ title, caption }: Props) {
+  const t = useFigureText()
   return (
     <Figure
       title={title}
@@ -70,13 +73,15 @@ export default function PrefixCacheStructure({ title, caption }: Props) {
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label="A block pool of six blocks. Request A uses blocks 0 to 2. Request B uses blocks 0 to 3. Blocks 0 to 2 have two references, block 3 has one, and blocks 4 and 5 have none and wait in the free queue. Each used block has a hash that includes the hash of the block before it."
+        aria-label={t(
+          'A block pool of six blocks. Request A uses blocks 0 to 2. Request B uses blocks 0 to 3. Blocks 0 to 2 have two references, block 3 has one, and blocks 4 and 5 have none and wait in the free queue. Each used block has a hash that includes the hash of the block before it.',
+        )}
       >
         <GraphPaper width={WIDTH} height={HEIGHT} bleed={30} />
         <Span from={0} to={3} y={34} label="request B" />
         <Span from={0} to={2} y={78} label="request A" />
         <text x={LEFT - 12} y={POOL_Y + 23} textAnchor="end">
-          block pool
+          {t('block pool')}
         </text>
         <g filter="url(#pp-marker)">
           {pool.map((block, index) => (
@@ -106,7 +111,7 @@ export default function PrefixCacheStructure({ title, caption }: Props) {
               textAnchor="middle"
               style={{ fontSize: 11 }}
             >
-              {block.refs} {block.refs === 1 ? 'ref' : 'refs'}
+              {t(block.refs === 1 ? '{n} ref' : '{n} refs', { n: block.refs })}
             </text>
             {block.hash ? (
               <>
@@ -136,7 +141,7 @@ export default function PrefixCacheStructure({ title, caption }: Props) {
           </g>
         ))}
         <text x={LEFT - 12} y={POOL_Y + BLOCK_H + 56} textAnchor="end">
-          hash map
+          {t('hash map')}
         </text>
         <path
           className="fig-axis"
@@ -149,7 +154,7 @@ export default function PrefixCacheStructure({ title, caption }: Props) {
           y={POOL_Y + BLOCK_H + 50}
           textAnchor="middle"
         >
-          free queue
+          {t('free queue')}
         </text>
         <HandNote
           x={x(1) - 10}

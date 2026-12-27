@@ -1,5 +1,7 @@
 import type { CSSProperties, ReactNode } from 'react'
 
+import { useFigureText } from '@/lib/figureText'
+
 export const MARKS = {
   lilac: 'var(--m-lilac)',
   blue: 'var(--m-blue)',
@@ -50,16 +52,17 @@ export function Figure({
   bleed = false,
   children,
 }: FigureProps) {
+  const t = useFigureText()
   return (
     <figure
       className={bleed ? 'fig bleed not-typography' : 'fig not-typography'}
     >
-      {title ? <p className="fig-title">{title}</p> : null}
+      {title ? <p className="fig-title">{t(title)}</p> : null}
       <div className="fig-plot">{children}</div>
       {card ? (
         <div className="note-card taped">
-          {card.title ? <strong>{card.title}</strong> : null}
-          {card.body}
+          {card.title ? <strong>{t(card.title)}</strong> : null}
+          {t(card.body)}
         </div>
       ) : null}
       {legend?.length ? (
@@ -74,13 +77,13 @@ export function Figure({
                 }
                 style={markStyle(item.mark)}
               />
-              {item.label}
+              {t(item.label)}
             </li>
           ))}
         </ul>
       ) : null}
       {caption ? (
-        <figcaption className="fig-caption">{caption}</figcaption>
+        <figcaption className="fig-caption">{t(caption)}</figcaption>
       ) : null}
     </figure>
   )
@@ -129,7 +132,8 @@ export function HandNote({
   /** Where the arrow leaves the note: under the text, or from its left. */
   arrowToFrom?: 'below' | 'left'
 }) {
-  const lines = text.split('\n')
+  const t = useFigureText()
+  const lines = t(text).split('\n')
   const lastY = arrowToFrom === 'left' ? y - 14 : y + (lines.length - 1) * 17
   const startX =
     arrowToFrom === 'left' ? x - 28 : anchor === 'end' ? x - 24 : x + 24

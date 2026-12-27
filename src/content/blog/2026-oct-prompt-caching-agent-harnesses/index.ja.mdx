@@ -68,7 +68,7 @@ import { LineFigure } from "@/components/paper/LineFigure";
       label: "ターン 3",
       blocks: [
         { text: "システム", mark: "lilac" },
-        { text: "プロジェクト（編集済み）", mark: "rose" },
+        { text: "プロジェクト(改)", mark: "rose" },
         { text: "メッセージ 1", mark: "rose" },
         { text: "メッセージ 2", mark: "rose" },
         { text: "メッセージ 3", mark: "rose" },
@@ -80,7 +80,7 @@ import { LineFigure } from "@/components/paper/LineFigure";
     { label: "キャッシュへ書き込み", mark: "amber" },
     { label: "再計算", mark: "rose" },
   ]}
-  notes={[{ row: 2, block: 1, side: "below", text: "ここを 1 か所編集: それ以降はすべて再計算" }]}
+  notes={[{ row: 2, block: 1, side: "below", text: "ここを 1 か所編集:\nそれ以降はすべて再計算" }]}
 />
 
 ## エンジンが実際にキャッシュするもの
@@ -111,7 +111,7 @@ vLLM はこれを automatic prefix caching として実装しています。処�
       ],
     },
     {
-      label: "新しいリクエスト",
+      label: "新しい\nリクエスト",
       blocks: [
         { text: "同じトークン", mark: "lilac", sub: "h0: ヒット" },
         { text: "1 トークン相違", mark: "rose", sub: "新ハッシュ: ミス" },
@@ -120,7 +120,7 @@ vLLM はこれを automatic prefix caching として実装しています。処�
       ],
     },
   ]}
-  notes={[{ row: 1, block: 2, side: "below", text: "同じトークンだが、親ハッシュが変わった" }]}
+  notes={[{ row: 1, block: 2, side: "below", text: "同じトークンだが、\n親ハッシュが変わった" }]}
 />
 
 <PrefixCacheWorkflow title="新しいリクエストがプレフィックスを再利用する仕組み" caption="スケジューラはリクエストのプロンプトをハッシュ化し、計算済みのブロックを検索し、追い出されないようタッチしてから、新しい末尾を割り当てます。" />
@@ -327,7 +327,7 @@ pi は長時間セッションの問題をコンパクションで扱います�
     { label: "ターン 1", note: "キャッシュはプロバイダーが管理します。", blocks: [{ text: "システム", mark: "amber" }, { text: "メッセージ 1", mark: "amber" }] },
     { label: "ターン 2", note: "追記された履歴はプレフィックスを再利用します。", blocks: [{ text: "システム", mark: "lilac" }, { text: "メッセージ 1", mark: "lilac" }, { text: "返信 1", mark: "amber" }, { text: "メッセージ 2", mark: "amber" }] },
     { label: "ターン 3", note: "コンテキストはウィンドウ上限に向かって増えていきます。", blocks: [{ text: "システム", mark: "lilac" }, { text: "メッセージ 1", mark: "lilac" }, { text: "返信 1", mark: "lilac" }, { text: "メッセージ 2", mark: "lilac" }, { text: "返信 2", mark: "amber" }, { text: "メッセージ 3", mark: "amber" }] },
-    { label: "ターン 4: /compact", note: "プレフィックスは要約と保持メッセージから再構築されます。コンパクション呼び出しではキャッシュ書き込みはオフです。", blocks: [{ text: "システム", mark: "lilac" }, { text: "要約", mark: "amber" }, { text: "保持メッセージ", mark: "amber" }] },
+    { label: "ターン 4: /compact", note: "プレフィックスは要約と保持メッセージから再構築されます。この呼び出しはキャッシュに書き込みません。", blocks: [{ text: "システム", mark: "lilac" }, { text: "要約", mark: "amber" }, { text: "保持メッセージ", mark: "amber" }] },
   ]}
   legend={[
     { label: "キャッシュから読み取り", mark: "lilac" },

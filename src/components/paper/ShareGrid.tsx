@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure } from './Figure'
 import type { ReactNode } from 'react'
 
@@ -21,6 +23,7 @@ export function ShareGrid({
   stats = [],
   caption,
 }: Props) {
+  const t = useFigureText()
   const filled = Math.round((part / total) * 100)
   return (
     <Figure title={title} caption={caption}>
@@ -28,7 +31,14 @@ export function ShareGrid({
         <svg
           viewBox="0 0 160 160"
           role="img"
-          aria-label={`${part.toLocaleString('en-US')} of ${total.toLocaleString('en-US')}: ${filled} of 100 squares are filled`}
+          aria-label={t(
+            '{part} of {total}: {filled} of 100 squares are filled',
+            {
+              part: part.toLocaleString('en-US'),
+              total: total.toLocaleString('en-US'),
+              filled,
+            },
+          )}
         >
           <g filter="url(#pp-marker)">
             {Array.from({ length: 100 }, (_, index) => (
@@ -50,7 +60,9 @@ export function ShareGrid({
           <div>
             <dt>
               {part.toLocaleString('en-US')}{' '}
-              <small>of {total.toLocaleString('en-US')}</small>
+              <small>
+                {t('of {total}', { total: total.toLocaleString('en-US') })}
+              </small>
             </dt>
             <dd>{label}</dd>
           </div>

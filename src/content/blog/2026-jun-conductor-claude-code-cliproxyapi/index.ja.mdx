@@ -41,12 +41,12 @@ Claude CodeはAnthropic形式の設定を前提とします。ConductorはCodex�
 したがって、チェーンは次のようになります:
 
 <Chain
-  title="Codex subscription routing chain"
+  title="Codex サブスクリプションのルーティングチェーン"
   steps={[
-    { label: "Conductor Claude Code runner" },
+    { label: "Conductor の Claude Code ランナー" },
     { label: "Claude Code", mark: "amber" },
     { label: "CLIProxyAPI", mark: "lilac" },
-    { label: "Codex-backed models", mark: "blue" },
+    { label: "Codex ベースのモデル", mark: "blue" },
   ]}
 />
 
@@ -435,12 +435,12 @@ curl -sS \
 エイリアスが整えば、ConductorのClaude Codeランナー経路でも同じローカルプロキシ経路を使えます:
 
 <Chain
-  title="Working Conductor routing chain"
+  title="動作する Conductor のルーティングチェーン"
   steps={[
-    { label: "Conductor Claude Code runner" },
+    { label: "Conductor の Claude Code ランナー" },
     { label: "Claude Code", mark: "amber" },
     { label: "CLIProxyAPI", mark: "lilac" },
-    { label: "Codex-backed models", mark: "blue" },
+    { label: "Codex ベースのモデル", mark: "blue" },
   ]}
 />
 

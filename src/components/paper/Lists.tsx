@@ -1,5 +1,7 @@
 import type { ReactNode } from 'react'
 
+import { useFigureText } from '@/lib/figureText'
+
 /** The points for and against one option, side by side. */
 export function ProsCons({
   pros,
@@ -8,6 +10,7 @@ export function ProsCons({
   pros: Array<string>
   cons: Array<string>
 }) {
+  const t = useFigureText()
   const column = (label: string, items: Array<string>, sign: string) => (
     <div className={`pros-cons-${sign === '+' ? 'for' : 'against'}`}>
       <p className="hand">{label}</p>
@@ -18,7 +21,7 @@ export function ProsCons({
               {sign}
             </span>
             {/* The items come from the post's own data files. */}
-            <span dangerouslySetInnerHTML={{ __html: item }} />
+            <span dangerouslySetInnerHTML={{ __html: t(item) }} />
           </li>
         ))}
       </ul>
@@ -26,8 +29,8 @@ export function ProsCons({
   )
   return (
     <div className="pros-cons not-typography">
-      {column('for', pros, '+')}
-      {column('against', cons, '−')}
+      {column(t('for'), pros, '+')}
+      {column(t('against'), cons, '−')}
     </div>
   )
 }
@@ -50,11 +53,12 @@ export function DecisionList({
 }: {
   rows: Array<{ need: string; pick: string; why?: string }>
 }) {
+  const t = useFigureText()
   return (
     <ul className="decision-list not-typography">
       {rows.map((row) => (
         <li key={row.need}>
-          <span className="decision-need">{inlineCode(row.need)}</span>
+          <span className="decision-need">{inlineCode(t(row.need))}</span>
           <svg viewBox="0 0 54 14" aria-hidden="true">
             <path
               className="ink-stroke"
@@ -63,8 +67,8 @@ export function DecisionList({
             />
           </svg>
           <span className="decision-pick">
-            <strong>{inlineCode(row.pick)}</strong>
-            {row.why ? <small>{inlineCode(row.why)}</small> : null}
+            <strong>{inlineCode(t(row.pick))}</strong>
+            {row.why ? <small>{inlineCode(t(row.why))}</small> : null}
           </span>
         </li>
       ))}

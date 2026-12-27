@@ -224,8 +224,8 @@ Esta implementação constrói o UUID do zero:
   description="Quatro maneiras de gerar um UUIDv7. uuidv7 nativo no PostgreSQL 18: processamento em nível C, precisão sub-milissegundo de 12 bits e, por fim, uma verificação de monotonicidade. Funções 1 e 2: geram um UUIDv4, extraem o timestamp, sobrepõem nos primeiros 48 bits e definem os bits de versão como 7. Função 3: extrai o timestamp, separa inteiro e fração e constrói o UUID a partir das partes."
   rows={[
     { label: "uuidv7() nativo no PostgreSQL 18", blocks: [{ text: "processamento em nível C", mark: "sage" }, { text: "precisão sub-ms de 12 bits", mark: "sage" }, { text: "garantir monotonicidade", mark: "sage" }] },
-    { label: "Função 1: sobreposição em PL/pgSQL", blocks: [{ text: "gerar um UUIDv4", mark: "blue" }, { text: "extrair o timestamp", mark: "blue" }, { text: "sobrepor em 48 bits", mark: "blue" }, { text: "definir bits de versão como 7", mark: "blue" }] },
-    { label: "Função 2: SQL puro", blocks: [{ text: "gerar um UUIDv4", mark: "lilac" }, { text: "extrair o timestamp", mark: "lilac" }, { text: "sobrepor em 48 bits", mark: "lilac" }, { text: "definir bits de versão como 7", mark: "lilac" }] },
+    { label: "Função 1: sobreposição em PL/pgSQL", blocks: [{ text: "gerar um UUIDv4", mark: "blue" }, { text: "extrair o timestamp", mark: "blue" }, { text: "sobrepor em 48 bits", mark: "blue" }, { text: "definir versão como 7", mark: "blue" }] },
+    { label: "Função 2: SQL puro", blocks: [{ text: "gerar um UUIDv4", mark: "lilac" }, { text: "extrair o timestamp", mark: "lilac" }, { text: "sobrepor em 48 bits", mark: "lilac" }, { text: "definir versão como 7", mark: "lilac" }] },
     { label: "Função 3: sub-milissegundo", blocks: [{ text: "extrair o timestamp", mark: "amber" }, { text: "separar inteiro e fração", mark: "amber" }, { text: "juntar as partes", mark: "amber" }] },
   ]}
 />
@@ -514,10 +514,10 @@ Entender as diferenças arquiteturais ajuda a explicar as características de de
   rows={[
     { label: "UUIDv4 (linha de base)", blocks: [{ text: "puramente aleatório", mark: "sand" }, { text: "sem informação de tempo", mark: "sand" }, { text: "nativo do PostgreSQL", mark: "sand" }] },
     { label: "UUIDv7, PL/pgSQL", blocks: [{ text: "método de sobreposição", mark: "blue" }, { text: "melhor em thread única", mark: "blue" }, { text: "código legível", mark: "blue" }] },
-    { label: "UUIDv7, SQL puro", blocks: [{ text: "operações de bits", mark: "lilac" }, { text: "sem overhead de PL/pgSQL", mark: "lilac" }, { text: "desempenho equilibrado", mark: "lilac" }] },
-    { label: "UUIDv7, sub-milissegundo", blocks: [{ text: "precisão personalizada", mark: "amber" }, { text: "construção manual", mark: "amber" }, { text: "melhor ordenação temporal", mark: "amber" }] },
+    { label: "UUIDv7, SQL puro", blocks: [{ text: "operações de bits", mark: "lilac" }, { text: "sem custo de PL/pgSQL", mark: "lilac" }, { text: "desempenho equilibrado", mark: "lilac" }] },
+    { label: "UUIDv7, sub-milissegundo", blocks: [{ text: "precisão personalizada", mark: "amber" }, { text: "construção manual", mark: "amber" }, { text: "melhor ordem temporal", mark: "amber" }] },
     { label: "ULID", blocks: [{ text: "codificação Base32", mark: "rose" }, { text: "legível por humanos", mark: "rose" }, { text: "ordenação lexicográfica", mark: "rose" }, { text: "armazenamento compacto", mark: "rose" }] },
-    { label: "TypeID", blocks: [{ text: "identificadores com prefixo", mark: "sage" }, { text: "segurança de tipo", mark: "sage" }, { text: "baseado no UUIDv7", mark: "sage" }, { text: "autodocumentado", mark: "sage" }] },
+    { label: "TypeID", blocks: [{ text: "IDs com prefixo", mark: "sage" }, { text: "segurança de tipo", mark: "sage" }, { text: "baseado no UUIDv7", mark: "sage" }, { text: "autodocumentado", mark: "sage" }] },
   ]}
 />
 

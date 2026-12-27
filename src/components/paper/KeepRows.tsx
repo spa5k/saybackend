@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper, MARKS } from './Figure'
 import type { MarkName } from './Figure'
 import type { ReactNode } from 'react'
@@ -24,6 +26,7 @@ const CELL = 17
 
 /** Rows of unit squares: the filled ones are kept, the faint ones dropped. */
 export function KeepRows({ title, rows, squares = 20, caption }: Props) {
+  const t = useFigureText()
   const height = rows.length * ROW + 10
   return (
     <Figure title={title} caption={caption}>
@@ -31,7 +34,12 @@ export function KeepRows({ title, rows, squares = 20, caption }: Props) {
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
         aria-label={`${title}. ${rows
-          .map((row) => `${row.label}: ${Math.round(row.kept * 100)}% kept`)
+          .map((row) =>
+            t('{label}: {n}% kept', {
+              label: row.label,
+              n: Math.round(row.kept * 100),
+            }),
+          )
           .join('. ')}.`}
       >
         <GraphPaper width={WIDTH} height={height} bleed={30} />

@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper, MARKS } from './Figure'
 import type { MarkName } from './Figure'
 import type { ReactNode } from 'react'
@@ -17,6 +19,7 @@ const CELL = 15
 
 /** A rating for each row on a few scales, as counts of marker squares. */
 export function LevelRows({ title, columns, rows, caption }: Props) {
+  const t = useFigureText()
   const step = (WIDTH - LABEL - 10) / columns.length
   const height = TOP + rows.length * ROW + 4
   return (
@@ -28,9 +31,12 @@ export function LevelRows({ title, columns, rows, caption }: Props) {
           .map(
             (row) =>
               `${row.label}: ${columns
-                .map(
-                  (column, index) =>
-                    `${column.label} ${row.values[index]} of ${column.max}`,
+                .map((column, index) =>
+                  t('{label} {value} of {max}', {
+                    label: column.label,
+                    value: row.values[index],
+                    max: column.max,
+                  }),
                 )
                 .join(', ')}`,
           )

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 
 import { Figure, HandNote, LINES, MARKS } from '@/components/paper/Figure'
 import type { MarkName } from '@/components/paper/Figure'
+import { richText, useFigureText } from '@/lib/figureText'
 
 import './codemode.css'
 
@@ -36,6 +37,7 @@ function Box({
   children?: ReactNode
   strong?: boolean
 }) {
+  const t = useFigureText()
   return (
     <g>
       <rect
@@ -54,7 +56,7 @@ function Box({
           textAnchor="middle"
           style={SMALL}
         >
-          {children}
+          {t(children)}
         </text>
       ) : null}
     </g>
@@ -381,6 +383,7 @@ function Controls({ children }: { children: ReactNode }) {
 
 /** The one sentence in a figure that says what happens now. */
 function Status({ y, children }: { y: number; children: ReactNode }) {
+  const t = useFigureText()
   return (
     <text
       className="fig-strong"
@@ -389,7 +392,7 @@ function Status({ y, children }: { y: number; children: ReactNode }) {
       textAnchor="middle"
       style={{ fontSize: 13 }}
     >
-      {children}
+      {t(children)}
     </text>
   )
 }
@@ -445,6 +448,7 @@ function CodePanel({
   mark?: MarkName
   comment?: string
 }) {
+  const t = useFigureText()
   const h = lines.length * LINE_HEIGHT + 16
   return (
     <g>
@@ -479,7 +483,7 @@ function CodePanel({
             >
               {highlight(line.text)}
               {on && line.note ? (
-                <tspan className="cm-c">{`  ${comment} ${line.note}`}</tspan>
+                <tspan className="cm-c">{`  ${comment} ${t(line.note)}`}</tspan>
               ) : null}
             </text>
           </g>
@@ -525,6 +529,7 @@ const API_STEPS = [
 
 /** Post 1: the code tool's description, the way @cloudflare/codemode renders issue_read, simplified. */
 export function CodeModeApi() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(API_STEPS.length, 2200)
   const current = API_STEPS[step]
   return (
@@ -541,11 +546,11 @@ export function CodeModeApi() {
               aria-pressed={index === step}
               onClick={() => go(index)}
             >
-              {index + 1}. {item.label}
+              {index + 1}. {t(item.label)}
             </button>
           ))}
           <button type="button" onClick={replay}>
-            Replay
+            {t('Replay')}
           </button>
         </Controls>
       }
@@ -555,7 +560,7 @@ export function CodeModeApi() {
         className="cm-fig"
         viewBox="0 0 640 272"
         role="img"
-        aria-label="The issue_read tool as @cloudflare/codemode 0.5.6 renders it, shortened. The input type IssueReadInput has issue_number with its doc comment, method, owner and repo. The codemode object declares issue_read as a function that takes IssueReadInput and returns Promise of unknown, because the server declares no output schema. 45 more tools follow. The 46 tools come to 18,362 tokens."
+        aria-label={t('The issue_read tool as @cloudflare/codemode 0.5.6 renders it, shortened. The input type IssueReadInput has issue_number with its doc comment, method, owner and repo. The codemode object declares issue_read as a function that takes IssueReadInput and returns Promise of unknown, because the server declares no output schema. 45 more tools follow. The 46 tools come to 18,362 tokens.')}
       >
         <CodePanel
           x={10}
@@ -586,6 +591,7 @@ const LOOP_TOP = LOOP_LINES.length * LINE_HEIGHT + 16 + 22
 
 /** Post 1: 20 tool calls as 21 model turns, and as one program, played call by call. */
 export function CodeModeLoop() {
+  const t = useFigureText()
   const calls = 20
   const { ref, step, replay } = useSteps(calls + 1, 220)
   const finished = step === calls
@@ -603,11 +609,12 @@ export function CodeModeLoop() {
         <>
           <Controls>
             <button type="button" onClick={replay}>
-              Replay
+              {t('Replay')}
             </button>
           </Controls>
-          One thin line is one call and its result. The step chart is the
-          context that the model reads again on each turn.
+          {t(
+            'One thin line is one call and its result. The step chart is the context that the model reads again on each turn.',
+          )}
         </>
       }
     >
@@ -616,7 +623,7 @@ export function CodeModeLoop() {
         className="cm-fig"
         viewBox={`0 0 640 ${262 + LOOP_TOP}`}
         role="img"
-        aria-label="The program loops over 20 issue numbers, calls codemode.issue_read for each, keeps the open issues with no assignee, and returns them. Two lanes for the same task of 20 issue_read calls. With tool calls, the model and the tools exchange 20 round trips, each result is about 889 tokens, and the context grows to 29,557 tokens at the last turn: 21 model turns. With code mode, the model sends one program of 189 tokens into a sandbox, the sandbox makes the 20 calls to the host, and 90 tokens return to the model: 2 model turns."
+        aria-label={t('The program loops over 20 issue numbers, calls codemode.issue_read for each, keeps the open issues with no assignee, and returns them. Two lanes for the same task of 20 issue_read calls. With tool calls, the model and the tools exchange 20 round trips, each result is about 889 tokens, and the context grows to 29,557 tokens at the last turn: 21 model turns. With code mode, the model sends one program of 189 tokens into a sandbox, the sandbox makes the 20 calls to the host, and 90 tokens return to the model: 2 model turns.')}
       >
         <CodePanel
           x={10}
@@ -624,7 +631,7 @@ export function CodeModeLoop() {
           w={620}
           lines={LOOP_LINES.map((line, index) =>
             index === 3 && step > 0 && step < calls
-              ? { ...line, note: `call ${step} of ${calls}` }
+              ? { ...line, note: t('call {n} of {total}', { n: step, total: calls }) }
               : index === 1 && step === 0
                 ? { ...line, note: 'the model writes this once' }
                 : line,
@@ -633,7 +640,7 @@ export function CodeModeLoop() {
         />
         <g transform={`translate(0 ${LOOP_TOP})`}>
         <text className="fig-strong" x="10" y="20">
-          Tool calls
+          {t('Tool calls')}
         </text>
         <Box x={10} y={36} w={80} h={130} mark="sand">
           model
@@ -651,7 +658,7 @@ export function CodeModeLoop() {
           />
         ))}
         <text x="155" y="180" textAnchor="middle" style={SMALL}>
-          20 results, ~889 tokens each
+          {t('20 results, ~889 tokens each')}
         </text>
         {Array.from({ length: calls }, (_, index) => {
           const height = 5 + (index * 19) / (calls - 1)
@@ -669,16 +676,16 @@ export function CodeModeLoop() {
           )
         })}
         <text x="10" y="224" style={SMALL}>
-          context: 29,557 tokens at the last turn
+          {t('context: 29,557 tokens at the last turn')}
         </text>
         <text className="fig-strong" x="10" y="250">
-          {step + 1} model {step === 0 ? 'turn' : 'turns'}
+          {t(step === 0 ? '{n} model turn' : '{n} model turns', { n: step + 1 })}
         </text>
 
         <path className="fig-axis" strokeDasharray="2 6" d="M325 10V254" />
 
         <text className="fig-strong" x="340" y="20">
-          Code mode
+          {t('Code mode')}
         </text>
         <Box x={340} y={36} w={62} h={130} mark="sand">
           model
@@ -699,7 +706,7 @@ export function CodeModeLoop() {
         ))}
         <Arrow d="M406 76H464" />
         <text x="435" y="66" textAnchor="middle" style={SMALL}>
-          189 tokens
+          {t('189 tokens')}
         </text>
         <g opacity={finished ? 1 : 0.15}>
           <Arrow d="M466 130H408" />
@@ -710,14 +717,14 @@ export function CodeModeLoop() {
             textAnchor="middle"
             style={SMALL}
           >
-            90 tokens
+            {t('90 tokens')}
           </text>
         </g>
         <text x="630" y="184" textAnchor="end" style={SMALL}>
-          sandbox, issue_read × {step}
+          {t('sandbox, issue_read × {n}', { n: step })}
         </text>
         <text className="fig-strong" x="340" y="250">
-          {finished ? 2 : 1} model {finished ? 'turns' : 'turn'}
+          {t(finished ? '{n} model turns' : '{n} model turn', { n: finished ? 2 : 1 })}
         </text>
         <HandNote x={352} y={214} text="results stay in here" rotate={-3} />
         </g>
@@ -750,6 +757,7 @@ const PTC_TOP = PTC_LINES.length * LINE_HEIGHT + 16 + 22
 
 /** Post 1: programmatic tool calling pauses the code at each tool call. */
 export function PtcPause() {
+  const t = useFigureText()
   const gaps = [190, 300, 410]
   const segments = [
     { x: 100, w: 70 },
@@ -774,22 +782,24 @@ export function PtcPause() {
               disabled={step === 0}
               onClick={() => go(step - 1)}
             >
-              Back
+              {t('Back')}
             </button>
             <button
               type="button"
               disabled={step === last}
               onClick={() => go(step + 1)}
             >
-              Next
+              {t('Next')}
             </button>
             <button type="button" onClick={replay}>
-              Replay
+              {t('Replay')}
             </button>
           </Controls>
-          Each <code>tool_use</code> block names its caller,{' '}
-          <code>code_execution_20260120</code>. The container runs Python 3.11
-          and has no internet.
+          {richText(
+            t(
+              'Each `tool_use` block names its caller, `code_execution_20260120`. The container runs Python 3.11 and has no internet.',
+            ),
+          )}
         </>
       }
     >
@@ -798,7 +808,7 @@ export function PtcPause() {
         className="cm-fig"
         viewBox={`0 0 640 ${252 + PTC_TOP}`}
         role="img"
-        aria-label="Python code loops over three issue numbers and awaits issue_read for each, then prints a count. A timeline in three rows. In the Anthropic container, the code runs and stops at each await of a tool. At each stop the API sends a tool_use block down to your application, your application checks the call, runs the tool and sends a tool_result back, and the code continues. This happens three times. At the end only the final output goes to Claude's context."
+        aria-label={t("Python code loops over three issue numbers and awaits issue_read for each, then prints a count. A timeline in three rows. In the Anthropic container, the code runs and stops at each await of a tool. At each stop the API sends a tool_use block down to your application, your application checks the call, runs the tool and sends a tool_result back, and the code continues. This happens three times. At the end only the final output goes to Claude's context.")}
       >
         <CodePanel
           x={10}
@@ -807,20 +817,20 @@ export function PtcPause() {
           comment="#"
           lines={PTC_LINES.map((line, index) =>
             index === 2 && step % 2 === 1 && step < 6
-              ? { ...line, note: `paused: tool_use ${(step + 1) / 2} of 3` }
+              ? { ...line, note: t('paused: tool_use {n} of 3', { n: (step + 1) / 2 }) }
               : line,
           )}
           active={PTC_ACTIVE[step]}
         />
         <g transform={`translate(0 ${PTC_TOP})`}>
         <text className="fig-strong" x="10" y="50">
-          container
+          {t('container')}
         </text>
         <text className="fig-strong" x="10" y="112">
           API
         </text>
         <text className="fig-strong" x="10" y="172">
-          your app
+          {t('your app')}
         </text>
         {segments.map((segment, index) => (
           <g key={segment.x} opacity={step >= index * 2 ? 1 : 0.25}>
@@ -884,10 +894,10 @@ export function PtcPause() {
         <g opacity={step === last ? 1 : 0.25}>
           <Arrow d="M494 46H516" />
           <Box x={520} y={32} w={110} h={28} mark="sand">
-            Claude&apos;s context
+            {t("Claude's context")}
           </Box>
           <text x="575" y="78" textAnchor="middle" style={SMALL}>
-            final output only
+            {t('final output only')}
           </text>
         </g>
         <HandNote
@@ -971,6 +981,7 @@ const BLOCKED_ROWS = ['fetch()', 'connect()', "import('node:fs')", 'process.env'
 
 /** Post 1: what crosses the wall of a Dynamic Worker isolate. The reader picks a probe. */
 export function SandboxBoundary() {
+  const t = useFigureText()
   const [picked, setPicked] = useState('tool')
   const probe = PROBES.find((item) => item.id === picked) ?? PROBES[0]
   const throughProxy = probe.id === 'tool'
@@ -994,12 +1005,13 @@ export function SandboxBoundary() {
                 aria-pressed={item.id === picked}
                 onClick={() => setPicked(item.id)}
               >
-                {item.label}
+                {t(item.label)}
               </button>
             ))}
           </Controls>
-          The host keeps the MCP client and the credentials. The program only
-          gets a proxy that sends each call over Workers RPC.
+          {t(
+            'The host keeps the MCP client and the credentials. The program only gets a proxy that sends each call over Workers RPC.',
+          )}
         </>
       }
     >
@@ -1007,11 +1019,11 @@ export function SandboxBoundary() {
         className="cm-fig"
         viewBox="0 0 640 250"
         role="img"
-        aria-label="A Dynamic Worker isolate holds the program and a codemode Proxy. One arrow leaves the isolate through the proxy, over Workers RPC, to the ToolDispatcher on the host, which holds the MCP client and the credentials. Four other calls stop at the wall: fetch and connect are not permitted, import of node:fs gives No such module, and process.env is an empty array. The timeout is a setTimeout race, so a while true loop never yields to it."
+        aria-label={t('A Dynamic Worker isolate holds the program and a codemode Proxy. One arrow leaves the isolate through the proxy, over Workers RPC, to the ToolDispatcher on the host, which holds the MCP client and the credentials. Four other calls stop at the wall: fetch and connect are not permitted, import of node:fs gives No such module, and process.env is an empty array. The timeout is a setTimeout race, so a while true loop never yields to it.')}
       >
         <Wall x={10} y={30} w={330} h={164} />
         <text className="fig-strong" x="22" y="50">
-          Dynamic Worker isolate
+          {t('Dynamic Worker isolate')}
         </text>
         <Box x={22} y={62} w={186} h={36} mark="lilac" />
         <text x="115" y="84" textAnchor="middle" style={MONO}>
@@ -1049,10 +1061,10 @@ export function SandboxBoundary() {
             ToolDispatcher
           </text>
           <text x="432" y="82" style={SMALL}>
-            MCP client
+            {t('MCP client')}
           </text>
           <text x="432" y="98" style={SMALL}>
-            credentials
+            {t('credentials')}
           </text>
         </g>
         {BLOCKED_ROWS.map((call, index) => {
@@ -1075,14 +1087,14 @@ export function SandboxBoundary() {
                 y={y + 4}
                 style={SMALL}
               >
-                {on ? probe.result : PROBES.find((item) => item.row === index)?.result}
+                {t(on ? probe.result : PROBES.find((item) => item.row === index)?.result)}
               </text>
             </g>
           )
         })}
         <g opacity={loop ? 1 : 0.35}>
           <text x="10" y="216" style={SMALL}>
-            timeout: a setTimeout race
+            {t('timeout: a setTimeout race')}
           </text>
         </g>
         <HandNote x={236} y={218} text="while (true) never yields" rotate={-2} />
@@ -1893,6 +1905,7 @@ const SHAPES: Array<Shape> = [
 
 /** Post 1: what normalizeCode does to each shape of code. The reader picks a shape. */
 export function NormalizeShapes() {
+  const t = useFigureText()
   const [picked, setPicked] = useState(0)
   const shape = SHAPES[picked]
   const toLines = (texts: Array<string>) => texts.map((text) => ({ text }))
@@ -1913,7 +1926,7 @@ export function NormalizeShapes() {
               aria-pressed={index === picked}
               onClick={() => setPicked(index)}
             >
-              {item.label}
+              {t(item.label)}
             </button>
           ))}
         </Controls>
@@ -1923,13 +1936,13 @@ export function NormalizeShapes() {
         className="cm-fig"
         viewBox="0 0 640 214"
         role="img"
-        aria-label="Four shapes of code and what normalizeCode runs. One expression, codemode.get_me, is wrapped in an async arrow function that returns it. Statements are wrapped and the last expression is returned. A single named function is wrapped and called. A Markdown fence is stripped, and an arrow function runs as it is."
+        aria-label={t('Four shapes of code and what normalizeCode runs. One expression, codemode.get_me, is wrapped in an async arrow function that returns it. Statements are wrapped and the last expression is returned. A single named function is wrapped and called. A Markdown fence is stripped, and an arrow function runs as it is.')}
       >
         <text className="fig-strong" x="10" y="16">
-          the model sends
+          {t('the model sends')}
         </text>
         <text className="fig-strong" x="330" y="16">
-          normalizeCode runs
+          {t('normalizeCode runs')}
         </text>
         <CodePanel
           x={10}
@@ -1984,6 +1997,7 @@ const FAIL_STATUS = [
 
 /** Post 1: a failed run loses its return value, but keeps its logs. */
 export function FailedRun() {
+  const t = useFigureText()
   const { ref, step, go, replay } = useSteps(FAIL_STATUS.length, 1500)
   const crashed = step >= 3
   const issue = ['2924', '2920', '2917', '2916'][Math.min(step, 3)]
@@ -2005,12 +2019,12 @@ export function FailedRun() {
                 aria-pressed={index === step}
                 onClick={() => go(index)}
               >
-                {index + 1}. {label}
+                {index + 1}. {t(label)}
               </button>
             ),
           )}
           <button type="button" onClick={replay}>
-            Replay
+            {t('Replay')}
           </button>
         </Controls>
       }
@@ -2020,7 +2034,7 @@ export function FailedRun() {
         className="cm-fig"
         viewBox="0 0 640 428"
         role="img"
-        aria-label="A program reads issues in a loop, checks issue.labels.includes bug, and logs each issue it read. Issues 2924, 2920 and 2917 are read and logged. The fourth issue has no labels, so the program throws. The model gets Code execution failed with the error, then Console output with the three log lines. The return value is lost."
+        aria-label={t('A program reads issues in a loop, checks issue.labels.includes bug, and logs each issue it read. Issues 2924, 2920 and 2917 are read and logged. The fourth issue has no labels, so the program throws. The model gets Code execution failed with the error, then Console output with the three log lines. The return value is lost.')}
       >
         <CodePanel
           x={10}
@@ -2028,7 +2042,7 @@ export function FailedRun() {
           w={620}
           lines={FAIL_LINES.map((line, index) =>
             index === 3 && step < 4
-              ? { ...line, note: `issue ${issue}` }
+              ? { ...line, note: t('issue {n}', { n: issue }) }
               : index === 4 && step === 3
                 ? { ...line, note: 'labels is undefined' }
                 : line,
@@ -2037,7 +2051,7 @@ export function FailedRun() {
           mark={step === 3 ? 'rose' : 'amber'}
         />
         <text className="fig-strong" x="10" y="236">
-          what the model gets
+          {t('what the model gets')}
         </text>
         <rect
           x={10}
@@ -2087,6 +2101,7 @@ const EXECUTE_LINES: Array<CodeLine> = [
 
 /** Post 1: search filters the spec inside the sandbox; execute calls the API through the host. */
 export function SearchExecute() {
+  const t = useFigureText()
   const [mode, setMode] = useState<'search' | 'execute'>('search')
   const search = mode === 'search'
   const top = 5 * LINE_HEIGHT + 16 + 26
@@ -2118,7 +2133,7 @@ export function SearchExecute() {
         className="cm-fig"
         viewBox={`0 0 640 ${top + 150}`}
         role="img"
-        aria-label="With search, the model's program reads the OpenAPI spec, which is inside the sandbox, and returns only the matching paths. With execute, the program calls codemode.request, the host adds the credentials and calls the API, and the response goes back to the program."
+        aria-label={t("With search, the model's program reads the OpenAPI spec, which is inside the sandbox, and returns only the matching paths. With execute, the program calls codemode.request, the host adds the credentials and calls the API, and the response goes back to the program.")}
       >
         <CodePanel
           x={10}
@@ -2134,11 +2149,11 @@ export function SearchExecute() {
           <Arrow d="M94 48H136" />
           <Arrow d="M136 70H94" />
           <text x="115" y="96" textAnchor="middle" style={SMALL}>
-            {search ? 'paths' : 'result'}
+            {t(search ? 'paths' : 'result')}
           </text>
           <Wall x={140} y={10} w={250} h={96} />
           <text x="140" y="2" style={SMALL}>
-            Dynamic Worker, no network
+            {t('Dynamic Worker, no network')}
           </text>
           <Box x={152} y={36} w={100} h={44} mark="lilac">
             program
@@ -2161,10 +2176,10 @@ export function SearchExecute() {
             />
             <Box x={424} y={30} w={96} h={56} mark="sand" />
             <text className="fig-strong" x="472" y="54" textAnchor="middle" style={SMALL}>
-              host
+              {t('host')}
             </text>
             <text x="472" y="72" textAnchor="middle" style={SMALL}>
-              credentials
+              {t('credentials')}
             </text>
             <path
               className={`ink-stroke${search ? '' : ' cm-live'}`}
@@ -2225,6 +2240,7 @@ const EXECUTORS = {
 
 /** Post 1: the two executors that ship with the package. The reader picks one. */
 export function Executors() {
+  const t = useFigureText()
   const [mode, setMode] = useState<keyof typeof EXECUTORS>('worker')
   const executor = EXECUTORS[mode]
   const top = 7 * LINE_HEIGHT + 16 + 26
@@ -2258,7 +2274,7 @@ export function Executors() {
         className="cm-fig"
         viewBox={`0 0 640 ${top + 150}`}
         role="img"
-        aria-label="DynamicWorkerExecutor runs the code in a new Worker from the Worker Loader, with a 60 second default timeout and globalOutbound null, so fetch is not permitted; tool calls go to your Worker over Workers RPC. IframeSandboxExecutor runs the code in a hidden iframe with sandbox allow-scripts and a Content Security Policy of default-src none, with a 30 second default timeout; tool calls go to your page over postMessage."
+        aria-label={t('DynamicWorkerExecutor runs the code in a new Worker from the Worker Loader, with a 60 second default timeout and globalOutbound null, so fetch is not permitted; tool calls go to your Worker over Workers RPC. IframeSandboxExecutor runs the code in a hidden iframe with sandbox allow-scripts and a Content Security Policy of default-src none, with a 30 second default timeout; tool calls go to your page over postMessage.')}
       >
         <CodePanel
           x={10}
@@ -2270,7 +2286,7 @@ export function Executors() {
         <g transform={`translate(0 ${top})`}>
           <Wall x={10} y={10} w={300} h={100} />
           <text x="20" y="128" style={SMALL}>
-            {executor.wall}
+            {t(executor.wall)}
           </text>
           <Box x={26} y={28} w={120} h={40} mark="lilac">
             program
@@ -2281,7 +2297,7 @@ export function Executors() {
           <Arrow d="M72 90H292" />
           <Stop x={300} y={90} />
           <text x="314" y="94" style={SMALL}>
-            {executor.blocked}
+            {t(executor.blocked)}
           </text>
           <path
             className="ink-stroke cm-live"
@@ -2289,14 +2305,14 @@ export function Executors() {
             d="M150 48H420"
           />
           <text x="372" y="38" textAnchor="middle" style={SMALL}>
-            {executor.channel}
+            {t(executor.channel)}
           </text>
           <Box x={424} y={18} w={206} h={60} mark="sand" />
           <text className="fig-strong" x="527" y="44" textAnchor="middle" style={SMALL}>
-            {executor.host}
+            {t(executor.host)}
           </text>
           <text x="527" y="62" textAnchor="middle" style={SMALL}>
-            runs the tools
+            {t('runs the tools')}
           </text>
           <Status y={146}>{executor.status}</Status>
         </g>

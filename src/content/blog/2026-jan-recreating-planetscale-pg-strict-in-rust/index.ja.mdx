@@ -355,7 +355,7 @@ unsafe fn analyzed_query_operation(query: *mut pg_sys::Query) -> Option<(Operati
       at: "Analyzer",
       name: "post_parse_analyze_hook",
       verdict: "correct",
-      steps: ['クエリツリーを読む', 'WHERE なし: ブロック。WHERE あり: 継続。'],
+      steps: ['クエリツリーを読む', 'WHERE なし: ブロック。あり: 継続。'],
       result: "パースは 1 回だけ",
     },
   ]}
@@ -599,6 +599,6 @@ SELECT * FROM pg_strict_config();
 
 この拡張が、チームのうっかりテーブル全体への UPDATE や DELETE の防止に役立ったなら、GitHub のスターをいただけると大きな助けになります。
 
-## 参考文献
+## 引用
 
 [PlanetScale の pg_strict ドキュメント](https://planetscale.com/docs/postgres/extensions/pg_strict)

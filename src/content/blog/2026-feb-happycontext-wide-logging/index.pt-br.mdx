@@ -222,8 +222,8 @@ O `happycontext` separa intencionalmente o middleware de router dos adaptadores 
     "integration/fiber (v2)",
     "integration/fiberv3 (v3)",
   ].map((label) => ({ label, values: [true, true, true] }))}
-  note="all 15 pairs work"
-  caption="Every router can switch logger without a change to the domain handlers."
+  note="todas as 15 combinações funcionam"
+  caption="Qualquer router pode trocar de logger sem mudar os handlers de domínio."
 />
 
 ### Integrações de router
@@ -243,39 +243,39 @@ O `happycontext` separa intencionalmente o middleware de router dos adaptadores 
 Isso lhe dá 15 combinações de router/logger sem mudar seus handlers de domínio.
 
 <BlockRows
-  title="The event grows during the request"
-  description="Four steps. Start: the middleware captures the request fields. Enrich: handlers add user and business fields. Finalize: status, duration, and error fields are added. Emit: the adapter writes the complete event one time."
+  title="O evento cresce durante a requisição"
+  description="Quatro etapas. Início: o middleware captura os campos da requisição. Enriquecer: os handlers adicionam os campos de usuário e de negócio. Finalizar: os campos de status, duração e erro são adicionados. Emitir: o adaptador grava o evento completo uma única vez."
   rows={[
-    { label: "Start", blocks: [{ text: "request", mark: "blue", sub: "method, path, route" }] },
+    { label: "Início", blocks: [{ text: "requisição", mark: "blue", sub: "method, path, route" }] },
     {
-      label: "Enrich",
+      label: "Enriquecer",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac", sub: "user, tenant" },
-        { text: "business", mark: "sage", sub: "feature, payload" },
+        { text: "requisição", mark: "blue" },
+        { text: "usuário", mark: "lilac", sub: "user, tenant" },
+        { text: "negócio", mark: "sage", sub: "feature, payload" },
       ],
     },
     {
-      label: "Finalize",
+      label: "Finalizar",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber", sub: "status, ms, error" },
+        { text: "requisição", mark: "blue" },
+        { text: "usuário", mark: "lilac" },
+        { text: "negócio", mark: "sage" },
+        { text: "resultado", mark: "amber", sub: "status, ms, error" },
       ],
     },
     {
-      label: "Emit",
+      label: "Emitir",
       blocks: [
-        { text: "request", mark: "blue" },
-        { text: "user", mark: "lilac" },
-        { text: "business", mark: "sage" },
-        { text: "outcome", mark: "amber" },
+        { text: "requisição", mark: "blue" },
+        { text: "usuário", mark: "lilac" },
+        { text: "negócio", mark: "sage" },
+        { text: "resultado", mark: "amber" },
       ],
     },
   ]}
-  notes={[{ row: 3, block: 3, text: "written once" }]}
-  caption="The adapter writes one event to slog, zap, or zerolog."
+  notes={[{ row: 3, block: 3, text: "gravado uma vez" }]}
+  caption="O adaptador grava um evento no slog, zap ou zerolog."
 />
 
 ## Amostragem sem perder incidentes
@@ -299,14 +299,14 @@ mw := stdhc.Middleware(hc.Config{
 <SamplingTrap client:load />
 
 <KeepRows
-  title="What the sampler chain above keeps"
+  title="O que a cadeia de samplers acima mantém"
   rows={[
-    { label: "Errors and 5xx", kept: 1, mark: "rose" },
-    { label: "/admin and /checkout", kept: 1, mark: "amber" },
-    { label: "Slower than 500 ms", kept: 1, mark: "blue" },
-    { label: "Healthy traffic", kept: 0.05, mark: "lilac" },
+    { label: "Erros e 5xx", kept: 1, mark: "rose" },
+    { label: "/admin e /checkout", kept: 1, mark: "amber" },
+    { label: "Acima de 500 ms", kept: 1, mark: "blue" },
+    { label: "Tráfego saudável", kept: 0.05, mark: "lilac" },
   ]}
-  caption="Keep incidents at 100%. Control the cost on healthy traffic."
+  caption="Mantenha 100% dos incidentes. Controle o custo no tráfego saudável."
 />
 
 ## Retrato dos benchmarks
@@ -347,5 +347,5 @@ go get github.com/happytoolin/happycontext/integration/std
 <GitHubRepoCard
   repo="happytoolin/happycontext"
   title="happytoolin/happycontext"
-  description="Wide logging for Go: one canonical event per request, with router + logger adapters."
+  description="Wide logging para Go: um evento canônico por requisição, com adaptadores de router e de logger."
 />

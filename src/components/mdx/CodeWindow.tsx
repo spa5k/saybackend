@@ -1,6 +1,8 @@
 import { Circle } from '@phosphor-icons/react'
 import type { ComponentPropsWithoutRef } from 'react'
 
+import { useFigureText } from '@/lib/figureText'
+
 const LANGUAGE_LABELS: Record<string, string> = {
   bash: 'Shell',
   css: 'CSS',
@@ -35,6 +37,7 @@ export default function CodeWindow({
   children,
   ...properties
 }: CodeWindowProps) {
+  const t = useFigureText()
   const language = properties['data-language'] ?? 'text'
   const languageLabel = LANGUAGE_LABELS[language] ?? language.toUpperCase()
 
@@ -51,8 +54,8 @@ export default function CodeWindow({
             />
           ))}
         </span>
-        <span className="code-window-title">{languageLabel}</span>
-        <span className="code-window-kind">Code</span>
+        <span className="code-window-title">{t(languageLabel)}</span>
+        <span className="code-window-kind">{t('Code')}</span>
       </figcaption>
       <pre {...properties}>{children}</pre>
     </figure>

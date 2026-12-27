@@ -1,0 +1,13 @@
+{
+  "agent instructions": "instructions de l’agent",
+  "retrieved source": "source récupérée",
+  "nearby examples": "exemples voisins",
+  "syntax lint": "lint de syntaxe",
+  "type lint": "lint de types",
+  "project rules": "règles du projet",
+  "What the model reads, and what checks the result": "Ce que lit le modèle, et ce qui vérifie le résultat",
+  "Four inputs go into the generated patch: the prompt, the agent instructions, the retrieved source, and the nearby examples. After the patch is generated, three checks run on it: syntax lint, type lint, and project rules.": "Quatre entrées alimentent le patch généré : le prompt, les instructions de l’agent, la source récupérée et les exemples voisins. Une fois le patch généré, trois vérifications s’y appliquent : lint de syntaxe, lint de types et règles du projet.",
+  "generated patch": "patch généré",
+  "the model can\nignore all of these": "le modèle peut\ntout ignorer",
+  "the same error, whoever wrote the code": "la même erreur, quel que soit l’auteur du code"
+}

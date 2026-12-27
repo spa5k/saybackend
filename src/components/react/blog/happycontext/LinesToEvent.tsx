@@ -1,5 +1,6 @@
 import { Figure, GraphPaper, HandNote, MARKS } from '@/components/paper/Figure'
 import type { MarkName } from '@/components/paper/Figure'
+import { textUnits, useFigureText } from '@/lib/figureText'
 
 const WIDTH = 640
 const HEIGHT = 250
@@ -27,6 +28,7 @@ const parts: Array<{
 
 /** Six separate log lines on the left, one wide event on the right. */
 export function LinesToEvent() {
+  const t = useFigureText()
   let offset = 356
   return (
     <Figure
@@ -37,11 +39,11 @@ export function LinesToEvent() {
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label="On the left, six separate log lines for one request: request started, user authenticated, fetching cart, processing payment, payment successful, request completed. On the right, one wide event with four groups of fields: request, user, cart, and payment."
+        aria-label={t('On the left, six separate log lines for one request: request started, user authenticated, fetching cart, processing payment, payment successful, request completed. On the right, one wide event with four groups of fields: request, user, cart, and payment.')}
       >
         <GraphPaper width={WIDTH} height={HEIGHT} bleed={30} />
         <text className="fig-strong" x="8" y="22">
-          6 log lines
+          {t('6 log lines')}
         </text>
         <g filter="url(#pp-marker)">
           {lines.map((line, index) => (
@@ -49,7 +51,7 @@ export function LinesToEvent() {
               key={line.text}
               x={line.x}
               y={36 + index * 30}
-              width={line.text.length * 6.4 + 26}
+              width={textUnits(t(line.text)) * 6.4 + 26}
               height="21"
               style={{ fill: 'var(--m-sand)' }}
             />
@@ -62,7 +64,7 @@ export function LinesToEvent() {
             y={51 + index * 30}
             style={{ fill: 'var(--ink)', fontSize: 11 }}
           >
-            {line.text}
+            {t(line.text)}
           </text>
         ))}
         <path
@@ -71,7 +73,7 @@ export function LinesToEvent() {
           markerEnd="url(#pp-ink-arrow)"
         />
         <text className="fig-strong" x="356" y="84">
-          1 wide event
+          {t('1 wide event')}
         </text>
         <g filter="url(#pp-marker)">
           {parts.map((part) => {
@@ -100,7 +102,7 @@ export function LinesToEvent() {
                 textAnchor="middle"
                 style={{ fill: 'var(--ink)' }}
               >
-                {part.name}
+                {t(part.name)}
               </text>
               {part.fields.map((field, line) => (
                 <text

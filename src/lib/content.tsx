@@ -1,6 +1,7 @@
 import { lazy } from 'react'
 import type { ComponentType, ElementType } from 'react'
 
+import { FigureTextProvider, loadFigureText } from '@/lib/figureText'
 import { CONTENT_LOCALES, LOCALE_META } from '@/lib/i18n'
 import type { Locale, UiLocale } from '@/lib/i18n'
 
@@ -299,8 +300,18 @@ function localizePost(locale: UiLocale, base: Post): LocalizedPost {
     untranslated: false,
     href: `/${locale}/blog/${base.slug}`,
     Content: lazy(async () => {
-      const module = await translation.loadModule()
-      return { default: module.default }
+      const [module, figureText] = await Promise.all([
+        translation.loadModule(),
+        loadFigureText(base.id, locale),
+      ])
+      const Body = module.default
+      return {
+        default: (props: MdxContentProps) => (
+          <FigureTextProvider text={figureText}>
+            <Body {...props} />
+          </FigureTextProvider>
+        ),
+      }
     }),
   }
 }

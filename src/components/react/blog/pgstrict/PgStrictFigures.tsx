@@ -1,5 +1,6 @@
 import { Figure, GraphPaper, HandNote, MARKS } from '@/components/paper/Figure'
 import type { MarkName } from '@/components/paper/Figure'
+import { useFigureText } from '@/lib/figureText'
 import type { ReactNode } from 'react'
 
 const WIDTH = 640
@@ -54,6 +55,7 @@ export function QueryPipeline({
   caption,
   bleed,
 }: PipelineProps) {
+  const t = useFigureText()
   const most = Math.max(...hooks.map((hook) => hook.steps.length))
   const stepsTop = 118
   const height = stepsTop + most * (STEP_H + 8) + 26
@@ -64,12 +66,16 @@ export function QueryPipeline({
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label={`${title}. The pipeline is ${STAGES.join(', ')}. ${hooks
+        aria-label={`${title}. ${t('The pipeline is {stages}.', {
+          stages: STAGES.map((stage) => t(stage)).join(', '),
+        })} ${hooks
           .map(
             (hook) =>
-              `${hook.name} runs at the ${hook.at} stage: ${hook.steps.join(', then ')}.${
-                hook.result ? ` ${hook.result}.` : ''
-              }`,
+              `${t('{hook} runs at the {stage} stage: {steps}.', {
+                hook: hook.name,
+                stage: t(hook.at),
+                steps: hook.steps.join(t(', then ')),
+              })}${hook.result ? ` ${hook.result}.` : ''}`,
           )
           .join(' ')}`}
       >
@@ -101,7 +107,7 @@ export function QueryPipeline({
               textAnchor="middle"
               style={{ fill: 'var(--ink)' }}
             >
-              {stage}
+              {t(stage)}
             </text>
             {index > 0 ? (
               <path
@@ -211,6 +217,7 @@ const ATTEMPTS: Array<{
 
 /** The five attempts on one page: where each one hooks in, and the result. */
 export function AttemptLadder() {
+  const t = useFigureText()
   const row = 40
   const top = 40
   const height = top + ATTEMPTS.length * row + 6
@@ -224,9 +231,14 @@ export function AttemptLadder() {
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label={ATTEMPTS.map(
-          (attempt) =>
-            `${attempt.stage}, ${attempt.approach}: hooks at the ${STAGES[attempt.at]} stage with ${attempt.hook}. ${attempt.word}.`,
+        aria-label={ATTEMPTS.map((attempt) =>
+          t('{attempt}, {approach}: hooks at the {stage} stage with {hook}. {word}.', {
+            attempt: t(attempt.stage),
+            approach: t(attempt.approach),
+            stage: t(STAGES[attempt.at]),
+            hook: attempt.hook,
+            word: t(attempt.word),
+          }),
         ).join(' ')}
       >
         <GraphPaper width={WIDTH} height={height} bleed={30} />
@@ -239,7 +251,7 @@ export function AttemptLadder() {
               textAnchor="middle"
               style={{ fontSize: 8.5 }}
             >
-              {name}
+              {t(name)}
             </text>
           ),
         )}
@@ -248,10 +260,10 @@ export function AttemptLadder() {
           return (
             <g key={attempt.stage}>
               <text className="fig-strong" x={gridX - 16} y={y + 10} textAnchor="end">
-                {attempt.stage}
+                {t(attempt.stage)}
               </text>
               <text x={gridX - 16} y={y + 24} textAnchor="end" style={{ fontSize: 11 }}>
-                {attempt.approach}
+                {t(attempt.approach)}
               </text>
               <g filter="url(#pp-marker)">
                 {STAGES.map((stage, stageIndex) => (
@@ -272,7 +284,7 @@ export function AttemptLadder() {
                 ))}
               </g>
               <text className="fig-strong" x={gridX + 6 * cell + 14} y={y + 10}>
-                {attempt.word}
+                {t(attempt.word)}
               </text>
               <text
                 x={gridX + 6 * cell + 14}
@@ -301,6 +313,7 @@ const OUTCOMES: Array<{
 
 /** What the hook decides, for each mode and for a statement with or without WHERE. */
 export function ModeGrid() {
+  const t = useFigureText()
   const colX = [196, 406]
   const cellW = 196
   const top = 44
@@ -314,21 +327,21 @@ export function ModeGrid() {
       <svg
         viewBox={`0 0 ${WIDTH} ${height}`}
         role="img"
-        aria-label="A statement with a WHERE clause passes in every mode. A statement without a WHERE clause passes when the mode is off, gets a warning and then passes when the mode is warn, and is blocked when the mode is on."
+        aria-label={t('A statement with a WHERE clause passes in every mode. A statement without a WHERE clause passes when the mode is off, gets a warning and then passes when the mode is warn, and is blocked when the mode is on.')}
       >
         <GraphPaper width={WIDTH} height={height} bleed={30} />
         <text className="fig-strong" x={colX[0] + cellW / 2} y={top - 14} textAnchor="middle">
-          Has a WHERE clause
+          {t('Has a WHERE clause')}
         </text>
         <text className="fig-strong" x={colX[1] + cellW / 2} y={top - 14} textAnchor="middle">
-          No WHERE clause
+          {t('No WHERE clause')}
         </text>
         {OUTCOMES.map((outcome, index) => {
           const y = top + index * row
           return (
             <g key={outcome.mode}>
               <text x={colX[0] - 16} y={y + 22} textAnchor="end">
-                mode ={' '}
+                {t('mode =')}{' '}
                 <tspan className="fig-strong" style={{ fontFamily: 'var(--font-mono)' }}>
                   {outcome.mode}
                 </tspan>
@@ -353,7 +366,7 @@ export function ModeGrid() {
                   textAnchor="middle"
                   style={{ fill: 'var(--ink)' }}
                 >
-                  {cell[0]}
+                  {t(cell[0])}
                 </text>
               ))}
             </g>
@@ -385,6 +398,7 @@ function Box({
   mark: MarkName
   mono?: boolean
 }) {
+  const t = useFigureText()
   return (
     <g>
       <rect
@@ -405,19 +419,20 @@ function Box({
           fontSize: mono ? 10.5 : 11.5,
         }}
       >
-        {label}
+        {t(label)}
       </text>
     </g>
   )
 }
 
 function Edge({ d, label, at }: { d: string; label?: string; at?: [number, number] }) {
+  const t = useFigureText()
   return (
     <g>
       <path className="flow-edge" d={d} markerEnd="url(#pp-arrow)" />
       {label && at ? (
         <text className="flow-edge-label" x={at[0]} y={at[1]} textAnchor="middle">
-          {label}
+          {t(label)}
         </text>
       ) : null}
     </g>
@@ -426,6 +441,7 @@ function Edge({ d, label, at }: { d: string; label?: string; at?: [number, numbe
 
 /** The parts of the extension, and how Postgres core reaches them. */
 export function ExtensionMap() {
+  const t = useFigureText()
   return (
     <Figure
       title="How the parts of pg_strict connect"
@@ -439,11 +455,11 @@ export function ExtensionMap() {
       <svg
         viewBox={`0 0 ${WIDTH} 286`}
         role="img"
-        aria-label="In Postgres core, the parser feeds the analyzer. The analyzer calls the post_parse_analyze_hook of pg_strict. At load, _PG_init registers the hook and defines the GUC settings. The hook reads the settings and runs the analyzer logic, which reads the query tree that the analyzer built."
+        aria-label={t('In Postgres core, the parser feeds the analyzer. The analyzer calls the post_parse_analyze_hook of pg_strict. At load, _PG_init registers the hook and defines the GUC settings. The hook reads the settings and runs the analyzer logic, which reads the query tree that the analyzer built.')}
       >
         <GraphPaper width={WIDTH} height={286} bleed={30} />
         <text x="14" y="50">
-          Postgres core
+          {t('Postgres core')}
         </text>
         <text x="14" y="160">
           pg_strict

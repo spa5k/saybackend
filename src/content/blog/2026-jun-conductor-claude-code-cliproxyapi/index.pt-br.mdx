@@ -41,12 +41,12 @@ A configuração é:
 Assim, a cadeia fica:
 
 <Chain
-  title="Codex subscription routing chain"
+  title="Cadeia de roteamento de uma assinatura do Codex"
   steps={[
-    { label: "Conductor Claude Code runner" },
+    { label: "Runner do Claude Code no Conductor" },
     { label: "Claude Code", mark: "amber" },
     { label: "CLIProxyAPI", mark: "lilac" },
-    { label: "Codex-backed models", mark: "blue" },
+    { label: "Modelos com backend Codex", mark: "blue" },
   ]}
 />
 
@@ -439,12 +439,12 @@ Se isso retornar `200`, o lado do proxy está resolvido.
 Com os aliases no lugar, o caminho do runner de Claude Code no Conductor pode usar o mesmo caminho do proxy local:
 
 <Chain
-  title="Working Conductor routing chain"
+  title="Cadeia de roteamento do Conductor que funciona"
   steps={[
-    { label: "Conductor Claude Code runner" },
+    { label: "Runner do Claude Code no Conductor" },
     { label: "Claude Code", mark: "amber" },
     { label: "CLIProxyAPI", mark: "lilac" },
-    { label: "Codex-backed models", mark: "blue" },
+    { label: "Modelos com backend Codex", mark: "blue" },
   ]}
 />
 

@@ -1,3 +1,5 @@
+import { useFigureText } from '@/lib/figureText'
+
 import { Figure, GraphPaper, HandNote, formatGain, formatValue } from './Figure'
 import type { ReactNode } from 'react'
 
@@ -33,6 +35,7 @@ export function BeforeAfterBars({
   bleed,
   caption,
 }: Props) {
+  const t = useFigureText()
   const left = card ? 214 : 70
   const right = card ? 616 : 570
   const slot = (right - left) / data.length
@@ -40,7 +43,10 @@ export function BeforeAfterBars({
   const max = Math.max(...data.flatMap((row) => [row.before, row.after]))
   const scale = (value: number) => Math.max(3, (value / max) * MAX_BAR)
   const summary = data
-    .map((row) => `${row.label}: ${row.before} to ${row.after}`)
+    .map(
+      ({ label, before, after }) =>
+        `${label}: ${t('{before} to {after}', { before, after })}`,
+    )
     .join('. ')
 
   return (
@@ -57,7 +63,7 @@ export function BeforeAfterBars({
       <svg
         viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
         role="img"
-        aria-label={`${title}${unit ? `, in ${unit}` : ''}. ${summary}.`}
+        aria-label={`${title}${unit ? t(', in {unit}', { unit }) : ''}. ${summary}.`}
       >
         <GraphPaper width={WIDTH} height={HEIGHT} />
         <path

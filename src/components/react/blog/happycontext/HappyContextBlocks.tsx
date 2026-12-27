@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { richText, useFigureText } from "@/lib/figureText";
 import { useShikiHighlight } from "../useShikiHighlight";
 import "./happycontext-blocks.css";
 
@@ -223,6 +224,7 @@ function countFields(obj: Record<string, unknown>): number {
 }
 
 export function WideEventBuilderSimulator() {
+  const t = useFigureText();
   const [step, setStep] = useState(0);
   const current = WIDE_BUILDER_STEPS[step];
   const fieldCount = countFields(current.event);
@@ -231,29 +233,33 @@ export function WideEventBuilderSimulator() {
   return (
     <section
       className="paper-widget hcw-wide-builder not-typography"
-      aria-label="Wide Event Builder Simulator"
+      aria-label={t("Wide Event Builder Simulator")}
     >
-      <h3>Wide Event Builder Simulator</h3>
+      <h3>{t("Wide Event Builder Simulator")}</h3>
       <p>
-        Step through a request lifecycle and watch the wide event accumulate
-        context. One event captures everything.
+        {t(
+          "Step through a request lifecycle and watch the wide event accumulate context. One event captures everything.",
+        )}
       </p>
 
       <div
         className="hcw-wide-builder-nav"
         role="group"
-        aria-label="Step navigation"
+        aria-label={t("Step navigation")}
       >
         <button
           type="button"
           onClick={() => setStep((s) => Math.max(0, s - 1))}
           disabled={step === 0}
-          aria-label="Previous step"
+          aria-label={t("Previous step")}
         >
-          ← Previous
+          {t("← Previous")}
         </button>
         <span aria-live="polite">
-          Step {step + 1} of {WIDE_BUILDER_STEPS.length}
+          {t("Step {n} of {total}", {
+            n: step + 1,
+            total: WIDE_BUILDER_STEPS.length,
+          })}
         </span>
         <button
           type="button"
@@ -261,15 +267,15 @@ export function WideEventBuilderSimulator() {
             setStep((s) => Math.min(WIDE_BUILDER_STEPS.length - 1, s + 1))
           }
           disabled={step === WIDE_BUILDER_STEPS.length - 1}
-          aria-label="Next step"
+          aria-label={t("Next step")}
         >
-          Next
+          {t("Next")}
         </button>
       </div>
 
       <div className="hcw-wide-builder-step">
-        <h4>{current.title}</h4>
-        <p>{current.description}</p>
+        <h4>{t(current.title)}</h4>
+        <p>{t(current.description)}</p>
         <div className="hcw-wide-builder-panels">
           <div className="hcw-wide-builder-code">
             <GoCode code={current.code} />
@@ -278,8 +284,8 @@ export function WideEventBuilderSimulator() {
             <div
               className={`hcw-wide-builder-live-header${isError ? "is-error" : ""}`}
             >
-              <span>live event</span>
-              <span>{fieldCount} fields</span>
+              <span>{t("live event")}</span>
+              <span>{t("{n} fields", { n: fieldCount })}</span>
             </div>
             <pre>
               <code>
@@ -292,12 +298,12 @@ export function WideEventBuilderSimulator() {
 
       <div className="hcw-wide-builder-compare">
         <div>
-          <strong>Traditional</strong>
-          <p>6 separate log statements, impossible to correlate.</p>
+          <strong>{t("Traditional")}</strong>
+          <p>{t("6 separate log statements, impossible to correlate.")}</p>
         </div>
         <div>
-          <strong>Wide event</strong>
-          <p>1 event, complete picture, trivially queryable.</p>
+          <strong>{t("Wide event")}</strong>
+          <p>{t("1 event, complete picture, trivially queryable.")}</p>
         </div>
       </div>
     </section>
@@ -422,6 +428,7 @@ function drawEventGrid(
 }
 
 export function SamplingTrap() {
+  const t = useFigureText();
   const [sampleRate, setSampleRate] = useState(10);
   const [mode, setMode] = useState<"random" | "tail">("random");
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -468,34 +475,37 @@ export function SamplingTrap() {
   return (
     <section
       className="paper-widget hcw-sampling-trap not-typography"
-      aria-label="The Sampling Trap"
+      aria-label={t("The Sampling Trap")}
     >
-      <h3>The Sampling Trap</h3>
+      <h3>{t("The Sampling Trap")}</h3>
       <p>
-        Random sampling drops events blindly. Tail-based sampling keeps all
-        errors and slow requests while sampling success.
+        {t(
+          "Random sampling drops events blindly. Tail-based sampling keeps all errors and slow requests while sampling success.",
+        )}
       </p>
 
       <div className="hcw-st-chart-header">
         <span className="hcw-st-stream-label">
-          Event Stream ({TOTAL_EVENTS.toLocaleString()}&thinsp;events)
+          {t("Event Stream ({n}\u2009events)", {
+            n: TOTAL_EVENTS.toLocaleString(),
+          })}
         </span>
         <div className="hcw-st-legend">
           <span className="hcw-st-legend-item">
             <span className="hcw-st-dot hcw-dot-success" />
-            Success (70%)
+            {t("Success (70%)")}
           </span>
           <span className="hcw-st-legend-item">
             <span className="hcw-st-dot hcw-dot-warn" />
-            Warn (15%)
+            {t("Warn (15%)")}
           </span>
           <span className="hcw-st-legend-item">
             <span className="hcw-st-dot hcw-dot-slow" />
-            Slow (10%)
+            {t("Slow (10%)")}
           </span>
           <span className="hcw-st-legend-item">
             <span className="hcw-st-dot hcw-dot-error" />
-            Error (5%)
+            {t("Error (5%)")}
           </span>
         </div>
       </div>
@@ -504,7 +514,12 @@ export function SamplingTrap() {
         ref={wrapRef}
         className="hcw-st-chart-wrap"
         role="img"
-        aria-label={`Event stream: ${keptCount} of ${TOTAL_EVENTS} events kept at ${sampleRate}% ${mode} sampling`}
+        aria-label={t(
+          mode === "random"
+            ? "Event stream: {kept} of {total} events kept at {rate}% random sampling"
+            : "Event stream: {kept} of {total} events kept at {rate}% tail sampling",
+          { kept: keptCount, total: TOTAL_EVENTS, rate: sampleRate },
+        )}
       >
         <canvas ref={canvasRef} className="hcw-st-canvas" />
       </div>
@@ -512,7 +527,7 @@ export function SamplingTrap() {
       <div className="hcw-st-controls">
         <div className="hcw-st-slider-row">
           <label htmlFor="hcw-sample-rate" className="hcw-st-slider-label">
-            Sample Rate
+            {t("Sample Rate")}
           </label>
           <input
             id="hcw-sample-rate"
@@ -532,21 +547,21 @@ export function SamplingTrap() {
         <div
           className="hcw-st-mode-buttons"
           role="group"
-          aria-label="Sampling type"
+          aria-label={t("Sampling type")}
         >
           <button
             type="button"
             className={mode === "random" ? "is-active" : ""}
             onClick={() => setMode("random")}
           >
-            Random Sampling
+            {t("Random Sampling")}
           </button>
           <button
             type="button"
             className={mode === "tail" ? "is-active" : ""}
             onClick={() => setMode("tail")}
           >
-            Tail Sampling
+            {t("Tail Sampling")}
           </button>
         </div>
       </div>
@@ -555,11 +570,11 @@ export function SamplingTrap() {
         <table className="hcw-st-table">
           <thead>
             <tr>
-              <th>Events kept</th>
-              <th>Success</th>
-              <th>Warn</th>
-              <th>Slow</th>
-              <th>Errors</th>
+              <th>{t("Events kept")}</th>
+              <th>{t("Success")}</th>
+              <th>{t("Warn")}</th>
+              <th>{t("Slow")}</th>
+              <th>{t("Errors")}</th>
             </tr>
           </thead>
           <tbody>
@@ -575,19 +590,16 @@ export function SamplingTrap() {
       </div>
 
       <div className="hcw-st-warning">
-        {mode === "random" ? (
-          <>
-            At {sampleRate}% random sampling, you have a{" "}
-            <strong>{missChance}% chance</strong> of missing any specific error.
-          </>
-        ) : (
-          <>
-            With tail sampling (e.g. <code>hc.KeepErrors()</code>,{" "}
-            <code>hc.KeepSlowerThan(...)</code>,{" "}
-            <code>hc.RateSampler(...)</code>
-            ), all errors and slow requests are kept; only success traffic is
-            sampled at {sampleRate}%.
-          </>
+        {richText(
+          mode === "random"
+            ? t(
+                "At {rate}% random sampling, you have a **{miss}% chance** of missing any specific error.",
+                { rate: sampleRate, miss: missChance },
+              )
+            : t(
+                "With tail sampling (e.g. `hc.KeepErrors()`, `hc.KeepSlowerThan(...)`, `hc.RateSampler(...)`), all errors and slow requests are kept; only success traffic is sampled at {rate}%.",
+                { rate: sampleRate },
+              ),
         )}
       </div>
     </section>

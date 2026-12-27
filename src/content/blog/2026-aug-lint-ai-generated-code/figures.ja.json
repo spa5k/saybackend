@@ -1,0 +1,14 @@
+{
+  "prompt": "プロンプト",
+  "agent instructions": "エージェントへの指示",
+  "retrieved source": "取得したソース",
+  "nearby examples": "近くにある例",
+  "syntax lint": "構文 lint",
+  "type lint": "型 lint",
+  "project rules": "プロジェクトのルール",
+  "What the model reads, and what checks the result": "モデルが読むものと、結果をチェックするもの",
+  "Four inputs go into the generated patch: the prompt, the agent instructions, the retrieved source, and the nearby examples. After the patch is generated, three checks run on it: syntax lint, type lint, and project rules.": "生成されるパッチには 4 つの入力があります。プロンプト、エージェントへの指示、取得したソース、近くにある例です。パッチの生成後、構文 lint、型 lint、プロジェクトのルールという 3 つのチェックが走ります。",
+  "generated patch": "生成されたパッチ",
+  "the model can\nignore all of these": "モデルはこれを\nすべて無視できる",
+  "the same error, whoever wrote the code": "誰が書いたコードでも、同じエラー"
+}

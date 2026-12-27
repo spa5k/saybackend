@@ -2399,6 +2399,11 @@ html.dark .shiki-code span {
   font-weight: 500;
 }
 
+/* The hand font has no Japanese. The font that replaces it looks larger. */
+.fig text.fig-hand:lang(ja) {
+  font-size: 14px;
+}
+
 .fig-grid-minor {
   fill: none;
   stroke: var(--ink);

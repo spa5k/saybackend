@@ -42,12 +42,12 @@ import MenuBarShot from "./menu.png";
 import GeneralShot from "./general-settings.png";
 import ScheduleShot from "./schedule-settings.png";
 import PermissionsShot from "./permissions-settings.png";
-import ArchitectureDiagram from "./happymode-architecture.svg?url";
+import ArchitectureDiagram from "./happymode-architecture.ja.svg?url";
 
 <GitHubRepoCard
   repo="happytoolin/happymode"
   title="happytoolin/happymode"
-  description="Source code, releases, and install docs live on GitHub."
+  description="ソースコード、リリース、インストール手順は GitHub にあります。"
 />
 
 ## macOSの「Auto」（やNightOwl）だけではダメなのか？
@@ -123,7 +123,7 @@ enum SolarDayType {
 }
 ```
 
-<Callout type="default" title="Small modeling tip">
+<Callout type="default" title="モデリングのちょっとしたコツ">
   時間ベースの何かを作るなら、「イベントが存在しない」状態を明示的にモデル化してください。特に奇妙な暦や緯度の状況で、スケジューリングロジックが誠実に保たれます。
 </Callout>
 
@@ -223,7 +223,7 @@ end tell
 - Homebrew: `brew tap happytoolin/happytap` のあとに `brew install --cask happymode`
 - ソースコード: GitHubの `happytoolin/happymode`
 
-<Callout type="warning" title="Not notarized (yet)">
+<Callout type="warning" title="未公証（現時点では）">
   happymodeは現在公証（notarize）されていません。初回起動時にmacOS Gatekeeperがブロックすることがあります。その場合は、**システム設定 → プライバシーとセキュリティ → このまま開く** を使うか、検疫属性を削除してください:
 </Callout>
 
