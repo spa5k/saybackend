@@ -1,0 +1,246 @@
+---
+title: "Code Mode, explicado: por que agentes escrevem código em vez de chamar ferramentas"
+seoTitle: "Code Mode explicado: por que agentes de IA escrevem código em vez de chamar ferramentas"
+description: "O que o code mode muda no loop de ferramentas de um agente, como a Cloudflare e a Anthropic o construíram, o que o sandbox precisa bloquear e a contagem de tokens medida nas 46 ferramentas do servidor MCP do GitHub."
+date: "2026-11-28"
+draft: false
+ogImage: "/images/2026-code-mode-explained-og.png"
+slug: "code-mode-explained"
+tags:
+  - "ai"
+  - "agents"
+---
+
+import { BeforeAfterBars } from "@/components/paper/BeforeAfterBars";
+import { LineFigure } from "@/components/paper/LineFigure";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { RankBars } from "@/components/paper/RankBars";
+import {
+  CodeModeApi,
+  CodeModeLoop,
+  Executors,
+  FailedRun,
+  NormalizeShapes,
+  PtcPause,
+  SandboxBoundary,
+  SearchExecute,
+} from "@/components/react/blog/codemode/CodeModeFigures";
+
+Os agentes, e os modelos por trás deles, são muito bons em escrever código, muitas vezes até melhores do que nós. Mas a chamada de ferramentas ainda é um loop sequencial. Existem chamadas paralelas, mas no fundo é a mesma coisa: o agente precisa chamar cada ferramenta quantas vezes for necessário, e cada chamada devolve a sua saída.
+
+Neste post, vamos tentar explicar o Code Mode, como ele funciona e como substitui a maior parte desse loop por um único passo: o modelo escreve um programa simples contra uma API, o programa roda em um sandbox e só os valores de retorno realmente necessários voltam para o modelo. Vamos ver onde o sandbox roda, onde o code mode é útil, onde não é, e quanto custa.
+
+Este post foca na exploração inicial do Code Mode pela Cloudflare, no [primeiro post](https://blog.cloudflare.com/code-mode/) deles e no pacote [`@cloudflare/codemode`](https://github.com/cloudflare/agents/tree/main/packages/codemode), então a maioria dos exemplos e números vem de lá. A versão da Anthropic ganha uma seção curta, e os outros harnesses terão seus próprios posts mais adiante nesta série.
+
+## O que é o loop de chamadas de ferramentas e quanto ele custa
+
+O loop de ferramentas clássico tem três partes:
+
+- **Definições** - O JSON Schema da ferramenta, o nome e a descrição ficam no contexto em todos os turnos (nem sempre é assim, depende do seu harness; existe, por exemplo, o [carregamento adiado de ferramentas](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool))
+- **Resultados** - Toda chamada de ferramenta devolve um resultado ao modelo, mesmo que seja uma falha, e mesmo quando o modelo só precisa de um campo.
+- **Idas e voltas** - Se cada chamada depende da anterior, dez chamadas continuam sendo dez chamadas separadas.
+
+Para preparar um conjunto de dados realista, peguei a lista de ferramentas do [servidor MCP oficial do GitHub](https://github.com/github/github-mcp-server), [v2.2.0](https://github.com/github/github-mcp-server/releases/tag/v2.2.0), chamando `tools/list`. O conjunto padrão tem 46 ferramentas no total, e vamos usar o tokenizer [o200k_base](https://github.com/openai/tiktoken) para contar os tokens.
+
+Serializadas com nome, descrição e schema de entrada, as definições dessas 46 ferramentas somam cerca de 11k tokens, uma média de 242 por ferramenta. A maior, `issue_write`, tem 803 tokens.
+Para os dados, decidi usar issues recentes do [cloudflare/agents](https://github.com/cloudflare/agents/issues), pela API REST pública. Cada issue ficou entre 384 e 2,572 tokens, 889 em média.
+
+## O que o code mode muda?
+
+> Neste post, vamos usar o [cloudflare/codemode](https://github.com/cloudflare/agents/tree/main/packages/codemode) como referência. Nos próximos, vamos explorar outras formas de fazer code mode.
+
+Agora o modelo recebe só uma ferramenta, `code`, e a descrição dela contém as ferramentas como uma API TypeScript. Veja como o codemode apresenta `issue_read`.
+
+<CodeModeApi />
+
+Como o modelo agora só tem uma ferramenta, `code`, ele responde com JavaScript, e não com uma chamada de ferramenta. Este é o programa para "listar as issues abertas sem responsável entre estas 20":
+
+<CodeModeLoop />
+
+Só pelo código acima, já dá para ver o tamanho da economia de tokens para o modelo, sem deixar de entregar os dados de que ele precisa.
+
+Rodei este programa no `DynamicWorkerExecutor` real, com `issue_read` respondendo a partir das 20 issues reais. O sandbox fez 20 chamadas ao host em 6 ms e devolveu duas issues.
+
+<NumberBand value="90" note="de 17,783">
+  tokens voltaram do programa para o modelo. Os 20 resultados de ferramentas que ele leu somavam 17,783 tokens, e nenhum deles entrou no contexto.
+</NumberBand>
+
+## De onde vem o nome
+
+Foi a Cloudflare que deu esse nome. [Kenton Varda](https://github.com/kentonv) e [Sunil Pai](https://sunilpai.dev) publicaram ["Code Mode: the better way to use MCP"](https://blog.cloudflare.com/code-mode/) em 26 de setembro de 2025 (já faz mais de um ano, o que nesta era da IA equivale a uma década). O argumento deles: “Os LLMs já viram muito código. Eles não viram muitas "chamadas de ferramentas".” (O que era verdade na época, mas hoje não é mais, na minha opinião.)
+
+No primeiro desenho, praticamente tudo acontece no lado do cliente. Quando o harness do agente se conecta a um servidor MCP, ele o analisa, converte os schemas das ferramentas em uma API TypeScript com comentários e dá ao modelo só uma ferramenta para rodar o código. O código então roda em um novo [isolate V8](https://developers.cloudflare.com/workers/reference/how-workers-works/), pela [Worker Loader API](https://developers.cloudflare.com/dynamic-workers/) da Cloudflare.
+
+Como você deve imaginar, a API inteira fica no contexto, e a versão em TypeScript é maior do que o JSON que a originou.
+
+<RankBars
+  title="Definições das 46 ferramentas padrão do servidor MCP do GitHub"
+  unit="tokens"
+  rows={[
+    { label: "API TypeScript, 1 ferramenta", value: 18362, mark: "rose", sub: "codeMcpServer, @cloudflare/codemode 0.5.6" },
+    { label: "46 definições em JSON", value: 11132, sub: "nome, descrição, schema de entrada" },
+    { label: "search + execute", value: 1264, mark: "lilac", sub: "openApiMcpServer, não cresce com a API" },
+  ]}
+  caption="Tokenizer o200k_base. Com todas as 91 ferramentas do servidor: 38,258 contra 23,186 tokens."
+/>
+
+### Uma execução pelo `@cloudflare/codemode`
+
+Agora vamos acompanhar uma execução do início ao fim com o `createCodeTool`. Ele devolve uma ferramenta normal do AI SDK, e a única entrada é `{ code: string}`.
+
+```ts
+const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+const codemode = createCodeTool({ tools, executor }); // one tool for all your tools
+
+streamText({ model, messages, tools: { codemode } });
+```
+
+Quando o modelo chama essa ferramenta, o código não roda na hora. Primeiro ele passa pelo normalizador (`normalizeCode`), que serve principalmente para deixar o código consistente: os modelos adoram envolver o código em um bloco Markdown, e esse bloco é removido. Ele aceita praticamente qualquer coisa: uma arrow function, um export default, uma função nomeada etc. Instruções soltas são envolvidas em uma arrow function async e, se a última for uma expressão, ela vira o valor de retorno. Então até `codemode.get_me({})` sozinho funciona.
+
+<NormalizeShapes />
+
+Depois, um módulo novo é construído só para essa execução, e ele também cuida destes casos:
+
+- `console.log` e `warn/error` não imprimem em lugar nenhum: as mensagens vão para um array.
+- Toda chamada de ferramenta volta para o host, que valida a entrada com a checagem de schema do AI SDK antes de rodar o `execute` da ferramenta.
+- Se uma ferramenta lança um erro, o programa recebe um `Error` normal com a mesma mensagem, então pode capturá-lo como em qualquer outro código.
+- Se o programa termina com uma chamada de ferramenta ainda pendente, essa chamada recebe a resposta "The code execution finished before this tool call settled. Await every tool call before returning." (basicamente, um `await` esquecido).
+- O programa inteiro disputa uma corrida contra um timeout.
+
+Uma execução que falha mantém os logs, o que é bem útil. O modelo recebe `Code execution failed: <message>`, com as linhas do console abaixo, em `Console output:`. Se o programa registra cada etapa, o modelo ainda consegue ver os resultados parciais, o que ajuda na hora de depurar.
+
+<FailedRun />
+
+O sandbox é só uma interface, e o pacote já vem com duas implementações.
+
+<Executors />
+
+Qualquer coisa que implemente `execute(code, providers)` pode ocupar o lugar delas, então você também pode trazer o seu próprio sandbox.
+
+Depois vem o segundo desenho. Ter tudo no contexto é um problema óbvio, então entra uma ferramenta nova para pesquisar antes na especificação da API. [Matt Carey descreveu](https://blog.cloudflare.com/code-mode-mcp/) nesse formato o servidor MCP da [Cloudflare](https://github.com/cloudflare/mcp) para a própria API.
+
+- **`search()`** - roda JavaScript escrito pelo modelo sobre a especificação OpenAPI, então o modelo filtra a especificação em vez de ler tudo.
+- **`execute()`** - roda JavaScript escrito pelo modelo que chama a API por meio de `cloudflare.request()`.
+
+<SearchExecute />
+
+A figura usa o `openApiMcpServer` do SDK, em que o cliente é `codemode`. No servidor da própria Cloudflare, é `cloudflare.request()`.
+
+## A versão da Anthropic
+
+A Anthropic escreveu sobre uma ideia parecida algumas semanas depois. Em 4 de novembro de 2025, Adam Jones e Conor Kelly publicaram ["Code execution with MCP"](https://www.anthropic.com/engineering/code-execution-with-mcp). No caso da Anthropic, cada ferramenta MCP vira o seu próprio arquivo TypeScript, como `./servers/google-drive/getDocument.ts`. O agente pode então listar o diretório normalmente e ler só o que precisa, sem encher o contexto.
+
+A API do Claude também tem uma versão gerenciada disso, chamada [programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling). Ela é construída sobre a ferramenta de execução de código (versão `code_execution_20260120` ou posterior), e a linguagem aqui é Python, não JavaScript. Uma ferramenta habilita isso com `allowed_callers`:
+
+```json
+{
+  "name": "issue_read",
+  "input_schema": { "type": "object", "properties": { "issue_number": { "type": "number" } } },
+  "allowed_callers": ["code_execution_20260521"]
+}
+```
+
+O diagrama abaixo mostra onde o código pausa e quem executa o quê.
+
+<PtcPause />
+
+Há alguns limites que você precisa conhecer antes de projetar em torno disso. Ferramentas do conector MCP não podem ser chamadas dessa forma, nem ferramentas com `strict: true`. Cada célula Python tem 90 segundos de tempo de relógio, e uma chamada de ferramenta pendente expira depois de cerca de 4 minutos. O contêiner não tem acesso à internet, e conta com 5 GiB de memória e uma CPU.
+
+Os números da própria Anthropic mostram onde o recurso ajuda e onde não ajuda. Em um benchmark de gestão de projetos com 75 ferramentas, ele reduziu os tokens de entrada cobrados em cerca de 38 por cento, sem mudança na acurácia. No τ²-bench, em que cada turno faz uma ou duas chamadas sequenciais, as pontuações ficaram iguais e o custo subiu cerca de 8 por cento. Então não é um ganho de graça: depende de quantas chamadas a sua tarefa encadeia.
+
+## A aritmética para N chamadas
+
+Agora vamos fazer algumas contas, com algumas suposições.
+
+A tarefa imaginária aqui lê N issues. Em um loop, isso dá uma issue por turno, e cada turno lê de novo as definições, o prompt e todas as chamadas anteriores com seus resultados (é uma fase de prefill, mais rápida e mais barata, mas está lá). No code mode, são dois turnos: um para escrever o programa e outro para ler o resultado. Search + execute pode somar mais um turno para ler o schema, mas, com o carregamento adiado de ferramentas, os agentes já fazem isso mesmo sem code mode.
+
+<LineFigure
+  title="Tokens de entrada que o modelo lê para N chamadas de issue_read (milhares)"
+  description="As chamadas diretas crescem de 23,210 tokens com uma chamada para 415,700 com vinte. O code mode com a API TypeScript completa fica perto de 37,000. Search + execute fica perto de 5,000."
+  series={[
+    {
+      name: "Chamadas diretas de ferramentas",
+      mark: "rose",
+      endLabel: "415.7k",
+      points: [[1, 23.2], [2, 36.1], [3, 50.4], [4, 65.3], [5, 81.6], [6, 98.7], [7, 116.7], [8, 135.3], [9, 154.5], [10, 174.2], [11, 194.5], [12, 215.6], [13, 237.2], [14, 259.4], [15, 283.4], [16, 307.8], [17, 332.7], [18, 359.0], [19, 386.1], [20, 415.7]],
+    },
+    {
+      name: "Code mode, API completa",
+      mark: "amber",
+      endLabel: "37.2k",
+      points: [[1, 36.9], [5, 37.0], [10, 37.0], [15, 37.1], [20, 37.2]],
+    },
+    {
+      name: "Search + execute",
+      mark: "lilac",
+      endLabel: "5.1k",
+      points: [[1, 4.7], [5, 4.8], [10, 4.9], [15, 4.9], [20, 5.1]],
+    },
+  ]}
+  xTicks={[1, 5, 10, 15, 20]}
+  yTicks={[0, 100, 200, 300, 400]}
+  yFormat={(value) => `${value}k`}
+  xLabel="Chamadas na tarefa"
+  notes={[{ x: 3, y: 50.4, text: "direto é mais barato\naté 2 chamadas", dx: 30, dy: -70 }]}
+  caption="Sem cache de prompt. Chamadas diretas com N = 1: 23,210 tokens contra 36,890 do code mode."
+/>
+
+O loop cresce com o quadrado de N, porque cada turno lê de novo todos os resultados anteriores. No code mode, a linha fica plana, já que os resultados nunca chegam ao modelo.
+
+Agora você naturalmente vai pensar em cache de prompt, que muda bastante o cenário. Cada releitura vira uma leitura de prefixo em cache ([mais sobre isso aqui](/blog/prompt-caching-agent-harnesses/)), que custa 1/10 do preço base de entrada na API do Claude. Então refiz as contas.
+
+<BeforeAfterBars
+  title="Custo de entrada da tarefa de 20 chamadas, em tokens a preço base"
+  data={[
+    { label: "Chamadas diretas", before: 415700, after: 75561 },
+    { label: "Code mode", before: 37207, after: 25275 },
+    { label: "Search + execute", before: 5069, after: 2797 },
+  ]}
+  beforeLabel="Sem cache"
+  afterLabel="Com cache"
+  caption="Escrita em cache a 1.25x, leitura a 0.1x. Alguns modelos Claude atuais cobram menos pelas leituras de cache."
+/>
+
+O benefício do code mode não aparece quando há poucas chamadas de ferramentas. Mas, quando há muitas, ou quando você quer um contexto mais barato, o code mode vence.
+
+## Como as permissões são tratadas
+
+O sandbox tem um trabalho simples. Ele dá ao programa as funções de ferramentas, uma forma de devolver um valor e um limite de tempo. Todo o resto ele nega: a rede, o sistema de arquivos, o ambiente e o processo host. As ferramentas são a única porta de saída, e as credenciais ficam do lado do host dessa porta, então o código gerado nunca vê uma chave.
+
+O `@cloudflare/codemode` constrói um módulo para cada execução. Cada namespace, como `codemode`, é um `Proxy`, e os métodos dele enviam a chamada para um `ToolDispatcher` no host via Workers RPC. O Worker é carregado com `globalOutbound: null`, então não tem acesso nenhum à rede.
+
+Eu queria ver isso com meus próprios olhos, então passei alguns programas de teste pelo executor. Cada linha traz o programa e depois o que voltou:
+
+- `await fetch("https://example.com")`: `This worker is not permitted to access the internet via global functions like fetch(). It must use capabilities (such as bindings in 'env') to talk to the outside world.`
+- `connect("example.com:80")` de `cloudflare:sockets`: o mesmo erro.
+- `await import("node:fs")`: `No such module "node:fs".`
+- `Object.keys(process.env)`: `[]`.
+- `throw new Error("rate limit reached, stopping")`: a mensagem como string de erro, `rate limit reached, stopping`.
+- `await new Promise(() => {})` com timeout de 3 segundos: `Execution timed out` depois de 3,004 ms.
+- `while (true) {}` com timeout de 3 segundos: nenhuma resposta depois de 120 segundos.
+
+O diagrama abaixo mostra onde fica a fronteira.
+
+<SandboxBoundary />
+
+O loop infinito é o caso interessante. O timeout do executor é um `setTimeout` que corre contra o programa, e um loop síncrono nunca dá ao timer a chance de disparar. Localmente, o `workerd` ficou em 91% de CPU, e até uma nova requisição `1 + 1` ficou sem resposta em 20 segundos. Na rede da Cloudflare, os limites de CPU da plataforma param um Worker assim, e os Dynamic Workers também aceitam limites personalizados menores. Mas a lição vale para qualquer executor que você construir: o limite de tempo precisa vir do runtime, não do código que roda dentro do sandbox.
+
+## A seguir nesta série
+
+Nos próximos três posts, vamos ver como o pi, o Claude Code e o OpenCode lidam com o code mode, e o quinto compara todos eles.
+
+## Fontes
+
+- [Code Mode: the better way to use MCP (Cloudflare, setembro de 2025)](https://blog.cloudflare.com/code-mode/)
+- [Code Mode: give agents an entire API in 1,000 tokens (Cloudflare, fevereiro de 2026)](https://blog.cloudflare.com/code-mode-mcp/)
+- [Referência da API do Codemode](https://developers.cloudflare.com/agents/api-reference/codemode/)
+- [Código-fonte do `@cloudflare/codemode`, cloudflare/agents](https://github.com/cloudflare/agents/tree/main/packages/codemode)
+- [Referência da API de Dynamic Workers](https://developers.cloudflare.com/dynamic-workers/api-reference/)
+- [Code execution with MCP (Anthropic, novembro de 2025)](https://www.anthropic.com/engineering/code-execution-with-mcp)
+- [Introducing advanced tool use (Anthropic, novembro de 2025)](https://www.anthropic.com/engineering/advanced-tool-use)
+- [Programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling)
+- [Ferramenta de execução de código](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool)
+- [Cache de prompt](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+- [Servidor MCP do GitHub](https://github.com/github/github-mcp-server)
+- [Especificação MCP 2025-06-18: saída estruturada de ferramentas](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content)
+- [`normalize.ts`](https://github.com/cloudflare/agents/blob/main/packages/codemode/src/normalize.ts), [`executor.ts`](https://github.com/cloudflare/agents/blob/main/packages/codemode/src/executor.ts) e [`iframe-executor.ts`](https://github.com/cloudflare/agents/blob/main/packages/codemode/src/iframe-executor.ts) em `@cloudflare/codemode`

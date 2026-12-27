@@ -1,0 +1,246 @@
+---
+title: "Code Mode 解説: エージェントがツールを呼び出す代わりにコードを書く理由"
+seoTitle: "Code Mode 解説: AI エージェントがツール呼び出しの代わりにコードを書く理由"
+description: "Code Mode がエージェントのツールループをどう変えるのか、Cloudflare と Anthropic がどう実装したのか、サンドボックスは何を遮断すべきか。GitHub MCP サーバーの 46 個のツールで計測したトークン数とともに解説します。"
+date: "2026-11-28"
+draft: false
+ogImage: "/images/2026-code-mode-explained-og.png"
+slug: "code-mode-explained"
+tags:
+  - "ai"
+  - "agents"
+---
+
+import { BeforeAfterBars } from "@/components/paper/BeforeAfterBars";
+import { LineFigure } from "@/components/paper/LineFigure";
+import { NumberBand } from "@/components/paper/NumberBand";
+import { RankBars } from "@/components/paper/RankBars";
+import {
+  CodeModeApi,
+  CodeModeLoop,
+  Executors,
+  FailedRun,
+  NormalizeShapes,
+  PtcPause,
+  SandboxBoundary,
+  SearchExecute,
+} from "@/components/react/blog/codemode/CodeModeFigures";
+
+エージェントとその背後のモデルは、コードを書くのがとても得意で、私たちより上手なことも少なくありません。それでも、ツール呼び出しは今も逐次的なループのままです。並列ツール呼び出しのような仕組みもありますが、本質は同じです。エージェントは必要な回数だけ各ツールを呼び出し、そのたびに出力が返ってきます。
+
+この記事では、Code Mode とは何か、どう動くのか、そして上のループの大部分をどうやって 1 つのステップに置き換えるのかを説明します。モデルは API に対する簡単なプログラムを書き、それがサンドボックスで実行され、本当に必要な戻り値だけがモデルに返ります。サンドボックスがどこで動くのか、Code Mode が役立つ場面と役立たない場面、そしてコストについても見ていきます。
+
+この記事が主に扱うのは、Cloudflare による Code Mode の最初の取り組み、つまり同社の[最初の記事](https://blog.cloudflare.com/code-mode/)と [`@cloudflare/codemode`](https://github.com/cloudflare/agents/tree/main/packages/codemode) パッケージです。そのため、例や数値の大半はそこから来ています。Anthropic 版は短いセクションで触れ、その他のハーネスはこのシリーズの後の記事で個別に取り上げます。
+
+## ツール呼び出しループとは何か、そのコストは
+
+従来のツールループは 3 つの要素からなります。
+
+- **定義** - ツールの JSON スキーマ、名前、説明が毎ターンのコンテキストに入ります（ハーネスによってはそうとも限らず、[ツールの遅延読み込み](https://platform.claude.com/docs/en/agents-and-tools/tool-use/tool-search-tool)のような仕組みもあります）。
+- **結果** - すべてのツール呼び出しは、失敗した場合でも、モデルが 1 つのフィールドしか必要としない場合でも、結果をモデルに返します。
+- **ラウンドトリップ** - 各呼び出しが前の呼び出しに依存していれば、10 回の呼び出しは 10 回の別々の呼び出しのままです。
+
+現実的なデータセットを用意するために、[GitHub 公式の MCP サーバー](https://github.com/github/github-mcp-server) [v2.2.0](https://github.com/github/github-mcp-server/releases/tag/v2.2.0) で `tools/list` を呼び出し、ツール一覧を取得しました。デフォルトのツールセットには合計 46 個のツールがあります。トークン数の計測には [o200k_base](https://github.com/openai/tiktoken) トークナイザーを使います。
+
+この 46 個のツール定義を名前、説明、入力スキーマとともにシリアライズすると約 11k トークン、1 ツールあたり平均 242 トークンになります。最も大きい `issue_write` は 803 トークンです。
+データには、公開 REST API から取得した [cloudflare/agents](https://github.com/cloudflare/agents/issues) の最近の issue を使いました。1 件あたり 384 から 2,572 トークン、平均 889 トークンでした。
+
+## Code Mode で何が変わるのか
+
+> この記事では [cloudflare/codemode](https://github.com/cloudflare/agents/tree/main/packages/codemode) を参照実装として使います。今後の記事では、ほかの Code Mode の形も見ていきます。
+
+モデルに渡されるツールは `code` の 1 つだけになり、その説明の中に、各ツールが TypeScript API として含まれます。codemode は `issue_read` を次のように表現します。
+
+<CodeModeApi />
+
+モデルが持つツールは `code` だけなので、ツール呼び出しではなく JavaScript で応答します。以下は「この 20 件のうち、担当者のいないオープンな issue を一覧する」プログラムです。
+
+<CodeModeLoop />
+
+上のコードだけでも、必要なデータをモデルに届けつつ、どれだけ多くのトークンを節約できるかがわかります。
+
+このプログラムを実際の `DynamicWorkerExecutor` で実行し、`issue_read` には実在する 20 件の issue から応答させました。サンドボックスは 6 ms で 20 回のホスト呼び出しを行い、2 件の issue を返しました。
+
+<NumberBand value="90" note="17,783 のうち">
+  トークンがプログラムからモデルに返りました。プログラムが読んだ 20 件のツール結果は 17,783 トークンで、そのどれもコンテキストには入っていません。
+</NumberBand>
+
+## 名前の由来
+
+名付けたのは Cloudflare です。[Kenton Varda](https://github.com/kentonv) と [Sunil Pai](https://sunilpai.dev) が 2025 年 9 月 26 日に[「Code Mode: the better way to use MCP」](https://blog.cloudflare.com/code-mode/)を公開しました（もう 1 年以上前で、この AI 時代の感覚では 10 年前のようなものです）。彼らの主張は「LLM は大量のコードを見てきた。しかし『ツール呼び出し』はあまり見ていない」というものです（当時はそのとおりでしたが、今は違うと私は思います）。
+
+最初の設計では、ほぼすべてがクライアント側で完結します。エージェントのハーネスは MCP サーバーに接続するとその内容を解析し、ツールスキーマをコメント付きの TypeScript API に変換して、コードを実行するためのツールを 1 つだけモデルに渡します。コードはその後、Cloudflare の [Worker Loader API](https://developers.cloudflare.com/dynamic-workers/) を通じて、新しい [V8 isolate](https://developers.cloudflare.com/workers/reference/how-workers-works/) の中で実行されます。
+
+予想どおり、API 全体がコンテキストに載り、TypeScript に変換した結果は元の JSON より大きくなります。
+
+<RankBars
+  title="GitHub MCP サーバーのデフォルトツール 46 個の定義"
+  unit="トークン"
+  rows={[
+    { label: "TypeScript API、1 ツール", value: 18362, mark: "rose", sub: "codeMcpServer, @cloudflare/codemode 0.5.6" },
+    { label: "46 個の JSON ツール定義", value: 11132, sub: "名前、説明、入力スキーマ" },
+    { label: "search + execute", value: 1264, mark: "lilac", sub: "openApiMcpServer、API が増えても大きくならない" },
+  ]}
+  caption="o200k_base トークナイザー。サーバーの全 91 ツールでは 38,258 トークン対 23,186 トークン。"
+/>
+
+### `@cloudflare/codemode` での 1 回の実行
+
+では、`createCodeTool` を使って 1 回の実行を最初から最後まで追ってみましょう。これは通常の AI SDK ツールを返し、入力は `{ code: string}` だけです。
+
+```ts
+const executor = new DynamicWorkerExecutor({ loader: env.LOADER });
+const codemode = createCodeTool({ tools, executor }); // one tool for all your tools
+
+streamText({ model, messages, tools: { codemode } });
+```
+
+モデルがこのツールを呼び出しても、コードはすぐには実行されません。まずノーマライザー（`normalizeCode`）を通ります。主な役割はコードの形を揃えることです。モデルはコードを Markdown のコードフェンスで囲みたがるので、それを取り除きます。アロー関数、export default、名前付き関数など、ほぼどんな形でも受け付けます。文の並びは async アロー関数で包まれ、最後が式であればそれが戻り値になります。そのため `codemode.get_me({})` だけでも動きます。
+
+<NormalizeShapes />
+
+続いて、この 1 回の実行のためだけに新しいモジュールが作られ、次のようなケースも処理します。
+
+- `console.log` と `warn/error` はどこにも出力されず、配列に追加されます。
+- すべてのツール呼び出しはホストに戻り、ホストは AI SDK のスキーマチェックで入力を検証してから、ツールの `execute` を実行します。
+- ツールが例外を投げると、プログラムは同じメッセージを持つ通常の `Error` を受け取ります。そのため、ほかのコードと同じように捕捉できます。
+- ツール呼び出しが保留中のままプログラムが終了すると、その呼び出しには「The code execution finished before this tool call settled. Await every tool call before returning.」という応答が返ります（要するに `await` の書き忘れです）。
+- プログラム全体がタイムアウトと競争します。
+
+実行が失敗してもログは残ります。これはかなり便利です。モデルは `Code execution failed: <message>` を受け取り、その下に `Console output:` としてコンソールの行が続きます。プログラムが各ステップでログを出していれば、途中までの結果を確認できるので、デバッグに役立ちます。
+
+<FailedRun />
+
+サンドボックスは単なるインターフェースで、パッケージにはデフォルトで 2 つの実装が付属しています。
+
+<Executors />
+
+`execute(code, providers)` を実装したものなら何でも置き換えられるので、自前のサンドボックスを持ち込むこともできます。
+
+次に 2 つ目の設計です。すべてをコンテキストに載せるのは明らかに問題なので、事前に API 仕様を検索するための新しいツールを追加します。[Matt Carey](https://blog.cloudflare.com/code-mode-mcp/) は、[Cloudflare](https://github.com/cloudflare/mcp) が自社 API 向けに作った MCP サーバーをこの形で説明しています。
+
+- **`search()`** - モデルが書いた JavaScript を OpenAPI 仕様に対して実行します。モデルは仕様全体を読む代わりに、必要な部分だけを絞り込めます。
+- **`execute()`** - モデルが書いた JavaScript を実行し、`cloudflare.request()` を通じて API を呼び出します。
+
+<SearchExecute />
+
+図では SDK の `openApiMcpServer` を使っており、クライアントは `codemode` です。Cloudflare 自身のサーバーでは `cloudflare.request()` になります。
+
+## Anthropic 版
+
+数週間後、Anthropic も似たアイデアについて書いています。2025 年 11 月 4 日、Adam Jones と Conor Kelly が[「Code execution with MCP」](https://www.anthropic.com/engineering/code-execution-with-mcp)を公開しました。Anthropic の場合、各 MCP ツールは `./servers/google-drive/getDocument.ts` のように、それぞれ独立した TypeScript ファイルになります。エージェントは普通にディレクトリを一覧し、必要なものだけを読めるので、コンテキストが埋まりません。
+
+Claude API には、これのマネージド版である [programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling) もあります。コード実行ツール（バージョン `code_execution_20260120` 以降）の上に構築されており、言語は JavaScript ではなく Python です。ツール側は `allowed_callers` で有効にします。
+
+```json
+{
+  "name": "issue_read",
+  "input_schema": { "type": "object", "properties": { "issue_number": { "type": "number" } } },
+  "allowed_callers": ["code_execution_20260521"]
+}
+```
+
+コードがどこで一時停止し、誰が何を実行するのかを下の図に示します。
+
+<PtcPause />
+
+これを前提に設計する前に、知っておくべき制限がいくつかあります。MCP コネクターのツールはこの方法では呼び出せず、`strict: true` のツールも同様です。各 Python セルの制限時間は実時間で 90 秒、保留中のツール呼び出しは約 4 分でタイムアウトします。コンテナはインターネットにアクセスできず、メモリは 5 GiB、CPU は 1 つです。
+
+Anthropic 自身の数値から、この機能が役立つ場面とそうでない場面がわかります。75 個のツールを使うプロジェクト管理のベンチマークでは、精度を変えずに課金対象の入力トークンを約 38 パーセント削減しました。一方、各ターンで 1、2 回の逐次呼び出しを行う τ²-bench では、スコアは変わらず、コストは約 8 パーセント増えました。つまり無条件に得をするわけではなく、タスクが何回の呼び出しを連鎖させるかによります。
+
+## N 回の呼び出しの計算
+
+ここで、いくつか仮定を置いて計算してみましょう。
+
+ここで想定するタスクは N 件の issue を読むことです。ループでは 1 ターンに 1 件ずつ読み、毎ターン、定義、プロンプト、それまでのすべての呼び出しとその結果を読み直します（prefill フェーズなので速くて安いとはいえ、コストは確かに存在します）。Code Mode では 2 ターンで済みます。1 ターンでプログラムを書き、もう 1 ターンで結果を読みます。Search + execute ではスキーマを読むためにさらに 1 ターン増えることがありますが、ツールの遅延読み込みがあるため、エージェントは Code Mode でなくても同じことをしています。
+
+<LineFigure
+  title="N 回の issue_read 呼び出しでモデルが読む入力トークン（千単位）"
+  description="直接呼び出しは 1 回の 23,210 トークンから 20 回の 415,700 トークンまで増えます。完全な TypeScript API を使う Code Mode は 37,000 付近に留まります。Search + execute は 5,000 付近に留まります。"
+  series={[
+    {
+      name: "直接のツール呼び出し",
+      mark: "rose",
+      endLabel: "415.7k",
+      points: [[1, 23.2], [2, 36.1], [3, 50.4], [4, 65.3], [5, 81.6], [6, 98.7], [7, 116.7], [8, 135.3], [9, 154.5], [10, 174.2], [11, 194.5], [12, 215.6], [13, 237.2], [14, 259.4], [15, 283.4], [16, 307.8], [17, 332.7], [18, 359.0], [19, 386.1], [20, 415.7]],
+    },
+    {
+      name: "Code Mode、完全な API",
+      mark: "amber",
+      endLabel: "37.2k",
+      points: [[1, 36.9], [5, 37.0], [10, 37.0], [15, 37.1], [20, 37.2]],
+    },
+    {
+      name: "Search + execute",
+      mark: "lilac",
+      endLabel: "5.1k",
+      points: [[1, 4.7], [5, 4.8], [10, 4.9], [15, 4.9], [20, 5.1]],
+    },
+  ]}
+  xTicks={[1, 5, 10, 15, 20]}
+  yTicks={[0, 100, 200, 300, 400]}
+  yFormat={(value) => `${value}k`}
+  xLabel="タスク内の呼び出し回数"
+  notes={[{ x: 3, y: 50.4, text: "2 回までは\n直接が安い", dx: 30, dy: -70 }]}
+  caption="プロンプトキャッシュなし。N = 1 の直接呼び出しは 23,210 トークン、Code Mode は 36,890 トークン。"
+/>
+
+毎ターンそれまでの結果をすべて読み直すため、ループは N の 2 乗で増えていきます。Code Mode では結果がそもそもモデルに届かないので、横ばいのままです。
+
+ここで当然、プロンプトキャッシュが頭に浮かぶでしょう。これで状況はかなり変わります。読み直しはすべてプレフィックスキャッシュの読み取りになり（[詳しくはこちら](/blog/prompt-caching-agent-harnesses/)）、Claude API では基本入力価格の 1/10 で済みます。そこで計算し直しました。
+
+<BeforeAfterBars
+  title="20 回呼び出すタスクの入力コスト（基本価格換算のトークン数）"
+  data={[
+    { label: "直接呼び出し", before: 415700, after: 75561 },
+    { label: "Code Mode", before: 37207, after: 25275 },
+    { label: "Search + execute", before: 5069, after: 2797 },
+  ]}
+  beforeLabel="キャッシュなし"
+  afterLabel="キャッシュあり"
+  caption="キャッシュ書き込みは 1.25x、読み取りは 0.1x。現行の Claude モデルには、キャッシュ読み取りがさらに安いものもあります。"
+/>
+
+ツール呼び出しが少ないうちは、Code Mode の利点は見えません。しかし呼び出しが増えたり、コンテキストを安く抑えたかったりする場合は、Code Mode の勝ちです。
+
+## 権限はどう扱われるのか
+
+サンドボックスの仕事は単純です。プログラムにツール関数、値を返す手段、制限時間を与えます。それ以外はすべて拒否します。ネットワークも、ファイルシステムも、環境変数も、ホストプロセスもです。外に出る扉はツールだけで、認証情報は扉のホスト側に留まるため、生成されたコードがキーを目にすることはありません。
+
+`@cloudflare/codemode` は実行ごとにモジュールを構築します。`codemode` のような各名前空間は `Proxy` で、そのメソッドは Workers RPC を介してホスト上の `ToolDispatcher` に呼び出しを送ります。Worker は `globalOutbound: null` で読み込まれるので、ネットワークには一切アクセスできません。
+
+自分の目で確かめたかったので、いくつかの検証用プログラムをエグゼキューターで実行しました。各行は、プログラムと、それに対して返ってきたものです。
+
+- `await fetch("https://example.com")`: `This worker is not permitted to access the internet via global functions like fetch(). It must use capabilities (such as bindings in 'env') to talk to the outside world.`
+- `cloudflare:sockets` の `connect("example.com:80")`: 同じエラー。
+- `await import("node:fs")`: `No such module "node:fs".`
+- `Object.keys(process.env)`: `[]`。
+- `throw new Error("rate limit reached, stopping")`: メッセージがそのままエラー文字列になり、`rate limit reached, stopping`。
+- 3 秒のタイムアウトを設定した `await new Promise(() => {})`: 3,004 ms 後に `Execution timed out`。
+- 3 秒のタイムアウトを設定した `while (true) {}`: 120 秒経っても応答なし。
+
+境界がどこにあるのかを下の図に示します。
+
+<SandboxBoundary />
+
+興味深いのは無限ループです。エグゼキューターのタイムアウトは、プログラムと競争する `setTimeout` です。同期ループが続く限り、タイマーが発火する機会は訪れません。ローカルでは `workerd` の CPU 使用率が 91% に張り付き、新しい `1 + 1` のリクエストにさえ 20 秒以内に応答がありませんでした。Cloudflare のネットワーク上では、プラットフォームの CPU 制限がこのような Worker を停止させます。Dynamic Workers では、さらに低い制限を独自に設定することもできます。それでも、この教訓はどんなエグゼキューターを作る場合にも当てはまります。制限時間は、サンドボックス内で動くコードではなく、ランタイムが課すべきものです。
+
+## このシリーズの次回
+
+次の 3 つの記事では、pi、Claude Code、OpenCode が Code Mode をどう扱うかを見ていき、5 つ目の記事でそれらを比較します。
+
+## 参考資料
+
+- [Code Mode: the better way to use MCP（Cloudflare、2025 年 9 月）](https://blog.cloudflare.com/code-mode/)
+- [Code Mode: give agents an entire API in 1,000 tokens（Cloudflare、2026 年 2 月）](https://blog.cloudflare.com/code-mode-mcp/)
+- [Codemode API リファレンス](https://developers.cloudflare.com/agents/api-reference/codemode/)
+- [`@cloudflare/codemode` のソースコード、cloudflare/agents](https://github.com/cloudflare/agents/tree/main/packages/codemode)
+- [Dynamic Workers API リファレンス](https://developers.cloudflare.com/dynamic-workers/api-reference/)
+- [Code execution with MCP（Anthropic、2025 年 11 月）](https://www.anthropic.com/engineering/code-execution-with-mcp)
+- [Introducing advanced tool use（Anthropic、2025 年 11 月）](https://www.anthropic.com/engineering/advanced-tool-use)
+- [Programmatic tool calling](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling)
+- [コード実行ツール](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool)
+- [プロンプトキャッシュ](https://platform.claude.com/docs/en/build-with-claude/prompt-caching)
+- [GitHub MCP サーバー](https://github.com/github/github-mcp-server)
+- [MCP 仕様 2025-06-18: 構造化されたツール出力](https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content)
+- `@cloudflare/codemode` の [`normalize.ts`](https://github.com/cloudflare/agents/blob/main/packages/codemode/src/normalize.ts)、[`executor.ts`](https://github.com/cloudflare/agents/blob/main/packages/codemode/src/executor.ts)、[`iframe-executor.ts`](https://github.com/cloudflare/agents/blob/main/packages/codemode/src/iframe-executor.ts)

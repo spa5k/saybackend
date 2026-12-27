@@ -6,7 +6,18 @@ type Node = {
   children?: Array<Node>
 }
 
-const TITLES = new Set(['Sources', 'References'])
+/** "Sources" and "References" headings, in English and each content locale. */
+const TITLES = new Set([
+  'Sources',
+  'References',
+  'Fuentes',
+  'Referencias',
+  'Fontes',
+  'Referências',
+  'Références',
+  '参考資料',
+  '参考文献',
+])
 
 function textOf(node: Node): string {
   if (node.type === 'text') return node.value ?? ''
