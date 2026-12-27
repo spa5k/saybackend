@@ -72,12 +72,6 @@
     "wrangler": "^4.166.0",
     "yaml": "^2.9.1"
   },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild",
-      "lightningcss"
-    ]
-  },
   "overrides": {
     "katex": "$katex",
     "minimatch": "^11.0.9"
