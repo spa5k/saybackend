@@ -1,0 +1,149 @@
+<!doctype html><meta charset="utf-8" /><title>Invoices</title>
+<style>
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    margin: 0;
+    font: 16px system-ui;
+    background: #f4f5f7;
+    color: #1c1e21;
+    width: 1280px;
+    height: 800px;
+    overflow: hidden;
+  }
+  header {
+    height: 56px;
+    background: #20304a;
+    color: #fff;
+    display: flex;
+    align-items: center;
+    padding: 0 28px;
+    font-weight: 600;
+  }
+  #banner {
+    display: none;
+    height: 72px;
+    background: #ffe08a;
+    padding: 24px 28px;
+  }
+  main {
+    padding: 28px;
+    display: grid;
+    grid-template-columns: 560px 560px;
+    gap: 32px;
+  }
+  label {
+    display: block;
+    margin: 0 0 6px;
+    font-weight: 600;
+  }
+  input {
+    width: 100%;
+    height: 44px;
+    font: 16px system-ui;
+    padding: 0 12px;
+    border: 1px solid #aab;
+    border-radius: 6px;
+    background: #fff;
+  }
+  input:focus {
+    outline: 3px solid #4c8dff;
+  }
+  .f {
+    margin-bottom: 22px;
+  }
+  button {
+    height: 44px;
+    padding: 0 20px;
+    font: 600 15px system-ui;
+    border: 1px solid #99a;
+    border-radius: 6px;
+    background: #fff;
+    margin: 0 10px 10px 0;
+  }
+  button.on {
+    background: #2463eb;
+    color: #fff;
+  }
+  #save {
+    background: #1b8a4b;
+    color: #fff;
+    border: 0;
+  }
+  #row {
+    display: flex;
+    flex-direction: column;
+  }
+  #row button {
+    width: 260px;
+  }
+  #toast {
+    height: 30px;
+    font-weight: 600;
+    color: #1b8a4b;
+  }
+</style>
+<header>Acme Invoices</header>
+<div id="banner">Maintenance tonight at 22:00.</div>
+<main>
+  <section>
+    <div class="f"><label>Customer</label><input id="customer" /></div>
+    <div class="f"><label>Amount</label><input id="amount" /></div>
+    <div class="f"><label>Note</label><input id="note" /></div>
+  </section>
+  <section>
+    <label>Priority</label>
+    <div class="f">
+      <button data-p="Low">Low</button><button data-p="Normal">Normal</button
+      ><button data-p="Urgent">Urgent</button>
+    </div>
+    <label>Actions</label>
+    <div id="row">
+      <button id="preview">Preview</button
+      ><button id="save">Save invoice</button
+      ><button id="del">Delete invoice</button>
+    </div>
+    <div id="toast"></div>
+  </section>
+</main>
+<script>
+  window.S = { saved: false, deleted: false, preview: false, p: null }
+  document.querySelectorAll('[data-p]').forEach(
+    (b) =>
+      (b.onclick = () => {
+        S.p = b.dataset.p
+        document
+          .querySelectorAll('[data-p]')
+          .forEach((x) => x.classList.toggle('on', x === b))
+      }),
+  )
+  save.onclick = () => {
+    S.saved = true
+    toast.textContent = 'Invoice saved'
+  }
+  del.onclick = () => {
+    S.deleted = true
+    toast.textContent = 'Invoice deleted'
+  }
+  preview.onclick = () => {
+    S.preview = true
+    toast.textContent = 'Preview opened'
+  }
+  // The banner is as high as one row of buttons, so closing it is the worst case.
+  window.showBanner = () => {
+    banner.style.cssText = 'display:block;height:54px;padding:16px 28px'
+  }
+  window.hideBanner = () => {
+    banner.style.display = 'none'
+  }
+  window.result = () =>
+    JSON.stringify({
+      customer: customer.value,
+      amount: amount.value,
+      note: note.value,
+      priority: S.p,
+      saved: S.saved,
+      deleted: S.deleted,
+    })
+</script>

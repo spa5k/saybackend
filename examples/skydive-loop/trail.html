@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Gull Coast Trail</title>
+  <!-- A page about a trail that does not exist, for the demo with a voice. -->
+  <style>
+    :root {
+      --ink: #21302c;
+      --sea: #a9d3dc;
+      --land: #e6e3cf;
+      --path: #c8452f;
+    }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: #fbfaf5;
+      font:
+        16px/1.55 ui-serif,
+        Georgia,
+        serif;
+    }
+    main {
+      max-width: 620px;
+      margin: 0 auto;
+      padding: 18px 24px 60px;
+    }
+    h1 {
+      margin: 0;
+      font-size: 32px;
+      line-height: 1.15;
+    }
+    h2 {
+      margin: 26px 0 6px;
+      font-size: 22px;
+    }
+    .facts {
+      margin: 4px 0 14px;
+      color: #5c6a64;
+    }
+    .buttons {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    button {
+      padding: 8px 16px;
+      border: 1.5px solid var(--ink);
+      border-radius: 999px;
+      color: var(--ink);
+      background: none;
+      font: 600 15px system-ui;
+    }
+    button[aria-pressed='true'] {
+      color: #fff;
+      background: var(--ink);
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      border-radius: 12px;
+    }
+    figure {
+      margin: 18px 0 0;
+    }
+  </style>
+  <main>
+    <h1>Gull Coast Trail</h1>
+    <p class="facts">47 miles · 5 days · highest point 1,160 ft</p>
+    <div class="buttons">
+      <button id="near" aria-pressed="true">Trailhead</button>
+      <button id="full" aria-pressed="false">Full map</button>
+      <button id="terrain" aria-pressed="false">3D terrain</button>
+    </div>
+    <canvas id="map" width="1240" height="680"></canvas>
+    <h2>Elevation</h2>
+    <canvas id="chart" width="1240" height="330"></canvas>
+    <h2>Day 1: Heron Point to Salt Creek</h2>
+    <p>
+      The path starts behind the old lighthouse and stays low for the first nine
+      miles. At low tide you can walk on the beach instead.
+    </p>
+    <h2>Day 2: Salt Creek to the Saddle</h2>
+    <p>
+      This is the hard one. The trail leaves the water, climbs through the
+      forest, and only comes out of the trees at the top.
+    </p>
+    <h2>Day 3: Over the Saddle</h2>
+    <p>Short on the map and long on the legs. Camp early, it gets windy.</p>
+    <h2>Day 4: Down to Otter Bay</h2>
+    <p>Steep steps at first, then a wide gravel road. The bakery is open.</p>
+    <h2>Day 5: Otter Bay to Finch Harbour</h2>
+    <p>Two more hills, one ferry, and a bus back to the lighthouse.</p>
+  </main>
+  <script>
+    const ink = '#21302c'
+    const bump = (x, y, cx, cy, size, height) =>
+      height * Math.exp(-((x - cx) ** 2 + (y - cy) ** 2) / size)
+    /** Height of the land at a place, both from 0 to 1. Below zero is sea. */
+    const land = (x, y) =>
+      (y - 0.28 - 0.09 * Math.sin(x * 9) - 0.04 * Math.sin(x * 23)) * 0.35 +
+      bump(x, y, 0.3, 0.6, 0.012, 0.66) +
+      bump(x, y, 0.55, 0.78, 0.02, 0.5) +
+      bump(x, y, 0.8, 0.7, 0.008, 0.26) +
+      bump(x, y, 0.1, 0.85, 0.02, 0.3)
+    const route = Array.from({ length: 121 }, (_, i) => {
+      const x = 0.06 + (i / 120) * 0.88
+      return [x, 0.45 + 0.1 * Math.sin(x * 9) + 0.04 * Math.sin(x * 31)]
+    })
+    const days = [0, 22, 46, 64, 90, 120]
+
+    const map = document.getElementById('map').getContext('2d')
+    const [W, H] = [1240, 680]
+    const N = 240
+
+    function flat(zoom) {
+      // From the first miles of the trail to all of it.
+      const scale = 3.4 - 2.4 * zoom
+      const at = (x, y) => [
+        (x - 0.02 * (1 - zoom)) * W * scale,
+        (y - 0.36 * (1 - zoom)) * H * scale,
+      ]
+      map.fillStyle = '#a9d3dc'
+      map.fillRect(0, 0, W, H)
+      for (let i = 0; i < N; i += 1) {
+        for (let j = 0; j < N; j += 1) {
+          const height = land(i / N, j / N)
+          if (height < 0) continue
+          const step = Math.min(8, Math.floor(height * 12))
+          map.fillStyle = `hsl(${62 - step * 4} ${34 - step}% ${85 - step * 4.5}%)`
+          const [x, y] = at(i / N, j / N)
+          map.fillRect(x, y, (W * scale) / N + 1, (H * scale) / N + 1)
+        }
+      }
+      line(route.map(([x, y]) => at(x, y)))
+      pins((index) => at(...route[index]))
+    }
+
+    function solid(turn) {
+      const angle = -0.5 * turn
+      const at = (x, y, height) => {
+        const [u, v] = [x - 0.5, (y - 0.5) * 0.8]
+        const a = u * Math.cos(angle) - v * Math.sin(angle)
+        const b = u * Math.sin(angle) + v * Math.cos(angle)
+        const near = 1 / (1.5 - b * 0.7)
+        return [
+          W / 2 + a * W * 1.55 * near,
+          H * 0.52 + (b * 1.15 - Math.max(0, height) * 0.8 * turn) * H * near,
+        ]
+      }
+      map.fillStyle = '#dcebee'
+      map.fillRect(0, 0, W, H)
+      const M = 70
+      for (let j = 0; j < M; j += 1) {
+        for (let i = 0; i < M; i += 1) {
+          const corner = (a, b) => [
+            (i + a) / M,
+            (j + b) / M,
+            land((i + a) / M, (j + b) / M),
+          ]
+          const corners = [
+            corner(0, 0),
+            corner(1, 0),
+            corner(1, 1),
+            corner(0, 1),
+          ]
+          const height = corners[0][2]
+          const light = (corners[1][2] - height) * 420
+          map.beginPath()
+          corners.forEach((c) => map.lineTo(...at(...c)))
+          map.closePath()
+          map.fillStyle =
+            height < 0
+              ? '#a9d3dc'
+              : `hsl(${66 - height * 40} 30% ${Math.max(30, Math.min(88, 70 - height * 14 + light))}%)`
+          map.strokeStyle = map.fillStyle
+          map.fill()
+          map.stroke()
+        }
+      }
+      const on = ([x, y]) => at(x, y, land(x, y) + 0.015)
+      line(route.map(on))
+      pins((index) => on(route[index]))
+    }
+
+    function line(points) {
+      map.beginPath()
+      points.forEach((point) => map.lineTo(...point))
+      map.lineWidth = 7
+      map.lineJoin = 'round'
+      map.strokeStyle = '#c8452f'
+      map.stroke()
+    }
+    function pins(at) {
+      days.forEach((index, day) => {
+        const [x, y] = at(index)
+        map.beginPath()
+        map.arc(x, y, 17, 0, 7)
+        map.fillStyle = '#fff'
+        map.fill()
+        map.lineWidth = 4
+        map.strokeStyle = ink
+        map.stroke()
+        map.fillStyle = ink
+        map.font = '600 20px system-ui'
+        map.textAlign = 'center'
+        map.fillText(day === 5 ? '★' : day + 1, x, y + 7)
+      })
+    }
+
+    let view = 'near'
+    function show(next) {
+      if (next === view) return
+      const from = view
+      view = next
+      for (const id of ['near', 'full', 'terrain']) {
+        document.getElementById(id).setAttribute('aria-pressed', id === next)
+      }
+      const start = performance.now()
+      requestAnimationFrame(function draw(now) {
+        const t = Math.max(0, Math.min(1, (now - start) / 450))
+        const ease = t * t * (3 - 2 * t)
+        if (next === 'terrain') solid(ease)
+        else if (from === 'terrain') flat(next === 'full' ? 1 : 0)
+        else flat(next === 'full' ? ease : 1 - ease)
+        if (t < 1) requestAnimationFrame(draw)
+      })
+    }
+    for (const id of ['near', 'full', 'terrain']) {
+      document.getElementById(id).onclick = () => show(id)
+    }
+    flat(0)
+
+    const chart = document.getElementById('chart').getContext('2d')
+    const tints = ['#dfe9cf', '#f1dfb8', '#f3cdbd', '#d5e4e8', '#e3daee']
+    const heights = route.map(([x, y]) => Math.max(0.02, land(x, y)))
+    const highest = Math.max(...heights)
+    const px = (index) => 60 + (index / 120) * 1160
+    const py = (height) => 270 - (height / highest) * 230
+    days.slice(0, 5).forEach((from, day) => {
+      const to = days[day + 1]
+      chart.fillStyle = tints[day]
+      chart.fillRect(px(from), 20, px(to) - px(from), 250)
+      chart.fillStyle = ink
+      chart.font = '600 22px system-ui'
+      chart.textAlign = 'center'
+      chart.fillText(`Day ${day + 1}`, (px(from) + px(to)) / 2, 306)
+    })
+    chart.beginPath()
+    heights.forEach((height, index) => chart.lineTo(px(index), py(height)))
+    chart.lineWidth = 5
+    chart.strokeStyle = ink
+    chart.stroke()
+  </script>
+</html>
