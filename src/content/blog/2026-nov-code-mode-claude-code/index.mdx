@@ -1,8 +1,8 @@
 ---
 title: "How Code Mode Works in Claude Code"
-seoTitle: "Claude Code Code Mode: the REPL Tool, Limits and Measured Tokens"
-description: "Claude Code's experimental Code Mode runs Claude's JavaScript in a sealed VM inside the CLI. What the shipped bundle shows, where rules and hooks fire, and 12 requests cut to 3 on a ten-call MCP task."
-date: "2026-11-27"
+seoTitle: "Claude Code Code Mode: the REPL Tool, the Sealed Context and Permission Checks"
+description: "How Claude Code's Code Mode works: one REPL tool, scripts in a sealed vm context inside the Claude Code process, a permission check on every inner call, and a ten-call MCP chain that went from 12 model requests to 3."
+date: "2026-11-30"
 draft: true
 ogImage: "/images/2026-code-mode-claude-code-og.png"
 slug: "code-mode-claude-code"
@@ -12,247 +12,160 @@ tags:
   - "claude-code"
 ---
 
-import { LineFigure } from "@/components/paper/LineFigure";
 import { NumberBand } from "@/components/paper/NumberBand";
-import { RankBars } from "@/components/paper/RankBars";
 import {
-  ClaudeCodeMode,
-  ClaudeCodeModeChecks,
-} from "@/components/react/blog/codemode/CodeModeFigures";
+  CallGate,
+  ChainRun,
+  ReplDefinition,
+  SealedRealm,
+  TurnBudget,
+} from "@/components/react/blog/codemode/ClaudeCodeFigures";
 
-Claude Code 2.1.323, released on November 12, 2026, added Code Mode. With it on, Claude does not ask for `Read`, `Bash` or an MCP tool one call at a time. It writes JavaScript, and Claude Code runs that script inside its own process. Every tool call the script makes still goes through the permission rules and hooks under the tool's usual name.
+In the [first post](/blog/code-mode-explained/) of this series we looked at the idea and at Cloudflare's version, where the code runs in a fresh V8 isolate on Cloudflare's side, and in the [second one](/blog/code-mode-pi/) at pi. This one is about Claude Code, which got its own Code Mode as an experimental feature. The model writes JavaScript, and that JavaScript calls the same Bash, Read, Edit and MCP tools as before, through the same permission rules and hooks, but the script itself runs inside the Claude Code process, which changes how the sandbox has to be built.
 
-The [first post in this series](/blog/code-mode-explained/) covers the idea. This one covers Claude Code's version: how to turn it on, what the shipped bundle shows about the runtime and its limits, how a script fails, and what it did on a ten-call MCP task. The measurements ran on 2.1.329. The current `latest` release is 2.1.330, whose Code Mode changes are bug fixes. Its bundle has the same limits as below.
+I installed the latest release, 2.1.333, read the Code Mode parts of the JavaScript that ships inside its binary, and then ran the same ten-call MCP task with Code Mode off and on. Let's go through how a script gets from the model to your machine, and what that changes.
 
-## Turn it on
+## Turning it on
 
-Code Mode is experimental and off by default. One environment variable turns it on:
+It is off by default, and one environment variable turns it on:
 
 ```bash
-claude --version   # 2.1.323 or later
 CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude
 ```
 
-To keep it on, put the variable in the `env` block of `~/.claude/settings.json`. Claude Code ignores it in a project's settings files, so a cloned repository cannot switch it on. The value `0` in managed settings blocks it for an organization.
-
-The first start asks for confirmation. After **Yes, turn on Code Mode**, Claude Code restarts and prints this line:
+To keep it on, put the variable in the `env` block of `~/.claude/settings.json`. A project's settings file can't turn it on, so a repository you clone can't switch your session into Code Mode, and an organization can block it with a `0` in managed settings. The first start asks you to confirm once, and from then on each session opens with this line:
 
 ```text
-Code Mode (experimental) is on · this session can be resumed only with Code Mode on
+⚠ Code Mode (experimental) is on · this session can be resumed only with Code Mode on
 ```
 
-The requirements are narrow. It needs the native build, an interactive terminal, a direct Claude API or subscription login, and Opus 5.5, Sonnet 5.5, Haiku 5.5 or Fable 5.2. Bedrock and the other cloud providers, gateways, a custom `ANTHROPIC_BASE_URL`, an API key helper and OpenTelemetry tracing all keep it off. The `stable` release channel is at 2.1.323, the first release with Code Mode, so stable users get it without the many fixes of the releases after it.
-
-Print mode is also out. `claude -p` with the variable set starts with the ordinary tools and writes this to stderr:
-
-```text
-Warning: Code Mode (experimental) isn't available: for now it only works in the interactive terminal. Starting with the ordinary tools.
-```
-
-I got the same refusal in a real terminal when the shell had inherited `CLAUDE_CODE_ENTRYPOINT` from another agent tool. Starting Claude Code from a clean environment fixed it.
-
-The feature changes fast. The changelog has 52 Code Mode entries in the five releases after 2.1.323.
+It needs an interactive terminal session and one of the 5.5 models (or Fable 5.2). The VS Code panel, the Desktop app, a gateway or proxy in front of the API, and zero data retention keep it off.
 
 ## One tool, called REPL
 
-Code Mode replaces direct tool calls with one tool. Its name in the bundle and in permission rules is `REPL`, and the terminal shows it as **Code**. The input schema has three fields:
+With Code Mode on, the model's tool list is replaced by one tool. Its name is `REPL` in the API, in permission rules and in hooks, and the terminal shows it as **Code**. Its input is the code, a short description of what the script does, and an optional timeout.
 
-- `code`: "JavaScript code to execute. Supports top-level await. State persists across calls."
-- `description`: a 5 to 10 word summary.
-- `timeout`: "Optional limit on the script's own running time in milliseconds; time spent inside the tool calls it awaits is not counted (default 30000, max 600000)".
+The interesting part is the description of that tool, and it's long. It starts with a few rules, then declares the helpers a script can use, `$` for the shell, `file()`, `edit()`, `write()`, `self.log()`, `searchTools()`, and then writes every tool of the session as a typed function in one `interface Tools`. The tools did not go away, they moved into TypeScript inside one definition.
 
-The npm package `@anthropic-ai/claude-code` is now a wrapper around a 360 MB native binary, so I read the prompt text and the runtime with `strings`. The binary is built with Bun 1.4.4, so the JavaScript engine is JavaScriptCore, not V8. The script does not run in a child process or a container. Claude Code transpiles it with `Bun.Transpiler` and runs it in a `vm` context in its own process. The context is created with string code generation and WebAssembly off, so `eval` and `new Function` do not work either. The tool prompt says it directly:
+<ReplDefinition />
 
-> There is no `import`, `require` or `process`: the context is sealed, and the globals below are how it reaches the machine. The REPL language is always JavaScript, whatever the codebase is written in — run the codebase's own tools (pytest, cargo, go test, …) with `$`.
+The opening of the description is quite direct:
 
-The globals are the tool API. `$` is a template tag for shell commands, which become `Bash` calls. `edit()` and `write()` change files. `self.log()` adds a line to the output that Claude reads. `preview()` cuts a long value. `searchTools()`, `describeTool()` and `tools.list()` find tools, and `tools.mcp__server__tool(input)` calls one, MCP tools included. Variables stay in the context between scripts, but not across a restart or a resume.
+> Your one tool is `REPL`; there are no other tools. Everything you do — shell commands, file reads and edits, code search, web fetches, MCP calls — happens as JavaScript inside a `REPL` call, through the globals below.
 
-The bundle carries two versions of the paragraph that tells Claude what a call costs. One of them reads:
+And the paragraph that shapes how the model behaves is the one about cost:
 
 > What a `REPL` call costs: each call is a full model round-trip — the whole conversation is re-read before your script runs, and you wait for the reply — while the work inside a script (shell commands, file reads, searches, tool calls) is comparatively free, and runs concurrently when you fan it out with `Promise.all`.
 
-<ClaudeCodeMode />
+This is the same argument as in the first post, but now it's written into the prompt itself. The binary carries a second version of this paragraph that talks about the size of what a script returns instead, and picks one of the two per model.
 
-## The limits in the bundle
-
-These constants sit next to the REPL runtime in 2.1.329 and 2.1.330:
-
-- A script that Claude waits for stops after 10 minutes (600,000 ms) of wall-clock time. In auto and `bypassPermissions` modes a script can move to the background, and there the limit is 2 hours (7,200,000 ms).
-- The script's own running time, without tool calls, defaults to 30 seconds and can be raised to 10 minutes with `timeout`.
-- After about 30 seconds a running script detaches and the next script starts beside it. The two share variables.
-- One script can make at most 50,000 tool calls. Call number 50,001 throws "this script has made 50,000 calls, its cap. The call was not made, and no later call of this script will be answered."
-- The transpiler puts a step counter into the code. The budget is 300,000,000 steps per turn, where a step is one pass through a loop or one call of a function, and a turn is the code that runs between two awaited tool results or timers.
-- Memory growth is stopped at a quarter of the machine's memory, with a floor of 1 GiB and a ceiling of 4 GiB. Before 2.1.329, a runaway loop in a script could fill the machine's memory.
-- A read of a line range over 256 MiB is refused.
-- An MCP call inside a script waits up to 10 minutes and then fails with an error. Before 2.1.329, a call that took over two minutes returned a "moved to the background" message as if it were data.
-
-The step budget being per turn matters for long scripts. A loop that awaits a tool call on every pass resets the counter each time, so it is bounded by the 30-second script time, the wall clock and the call cap, not by the steps. The steps stop only code that never yields, which is the case a timer cannot catch.
-
-## How a script fails
-
-A script's result has its return value, the `self.log` lines, and notes that Claude Code adds about calls that did not go as planned. The note texts are in the bundle, and the ones a model meets most often are these.
-
-- **A refused call.** It shows under "Tool calls that were refused while this script ran:", one line each, with "and N more refused calls" past a limit. A call refused after the script returned goes under a second heading, "Tool calls that were refused after this script returned:".
-- **A call the script forgot to await.** When the script ends first, Claude reads that the call "had not started when the script ended, and did not run" or that it was "still running when the script ended. They have since finished or moved to the background, where they may still be running, but the script ended before their results came". Both end with "Add 'await'", and the second also says "Do not make them again."
-- **A call still running when the script failed.** Since 2.1.328, Claude is told which ones they were.
-- **A forgotten call that then fails.** Its error is listed with the script's error, with the note that it "did not cause" it.
-
-The second case is the one to know when comparing agents. pi and OpenCode abort the calls a finished script left running. Claude Code lets them finish and tells the model not to repeat them. For writes that is the safer default, because a cancelled write may have landed anyway.
-
-Output has caps too. A single log line over 1 MiB keeps its start and end around "[N characters of this console line were not kept]", and captured console output stops at 50 MB with "[console output truncated at 50MB]".
-
-Variables that persist between scripts are the other source of surprises, and the changelog shows how many edge cases that has. 2.1.328 fixed top-level variables that an earlier failed script never set being silently `undefined`. 2.1.329 fixed `let x;` keeping the value an earlier script gave `x`, and fixed scripts losing `tools` in sessions with more than 4,096 tools. State in a long-lived context is convenient for the model, and it is also where a script can read a value that a different script left behind.
-
-## What I measured
-
-I wrote a stdio MCP server in Node with 20 mock tools for a small shop: orders, customers, invoices, stock and so on. `get_order` returns about 1,250 characters of JSON with a `next_order_id`. The ten orders in the chain are not in id order, so the only way to the answer is to follow the chain one call at a time.
-
-The server goes in `mcp.json`:
-
-```json
-{ "mcpServers": { "mock": { "type": "stdio", "command": "node", "args": ["/abs/path/mock-mcp.mjs"] } } }
-```
-
-`settings.json` allows the server's tools and adds a `PreToolUse` hook that logs every call:
-
-```json
-{
-  "permissions": { "allow": ["mcp__mock"] },
-  "hooks": {
-    "PreToolUse": [
-      { "matcher": "*", "hooks": [{ "type": "command", "command": "node /abs/path/hook-log.mjs /abs/path/hook.log" }] }
-    ]
-  }
-}
-```
-
-```bash
-CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --model haiku --permission-mode default \
-  --setting-sources local --settings settings.json \
-  --mcp-config mcp.json --strict-mcp-config
-```
-
-Because Code Mode needs a terminal, I drove the session through tmux and read the token counts from the session transcript in `~/.claude/projects/`. The prompt was the same in every run:
-
-```text
-Use the tools of the "mock" MCP server. Start with order O-1. Each order has a next_order_id.
-Follow the chain until next_order_id is null, and reply with the sum of the total fields of
-every order in the chain. Reply with only the number.
-```
-
-All six runs answered 1603.75, which is correct. With Code Mode on, Haiku 5.5 first searched for the tool, for example with `searchTools("order", 20)`. In the first run it then wrote this script:
+A script reads like ordinary JavaScript with top-level `await`. This is the example from the Code Mode docs, where Claude finds a file, edits it and runs the tests in one call:
 
 ```javascript
-const seen = [];
-let id = "O-1";
-const orders = {};
-while (id !== null && id !== undefined) {
-  if (seen.includes(id)) throw new Error("cycle at " + id);
-  const o = await tools.mcp__mock__get_order({ id });
-  orders[id] = o;
-  seen.push(id);
-  id = o.next_order_id;
-}
-self.log(JSON.stringify(orders, null, 2));
+const files = await $`rg -l "function retryPolicy" src`.text();
+const target = files.trim().split("\n")[0];
+await edit(target, "maxAttempts: 3", "maxAttempts: 5");
+({ edited: target, tests: $`npm test -- retryPolicy`.nothrow() });
 ```
 
-The ten calls ran inside one REPL call, and the hook log shows them 40 ms apart. With Code Mode off, Claude made one `ToolSearch` request and then one request per order.
+The last expression is the value that goes back to the model, along with anything the script passed to `self.log()`. `console.log` goes to a ring buffer instead, so a noisy loop does not end up in the context. In the terminal you don't see the script, only the tool calls it made, and `Ctrl+O` opens the transcript where each script sits as a collapsed **Code** row.
 
-<NumberBand value="6.7×" note="12 requests → 3">
-  less input for the same ten dependent MCP calls: 73,125 tokens with Code Mode on, 492,147 with it off.
+MCP tools are not written out one by one in that interface. A script finds them with `searchTools("mock order")`, reads the full schema with `describeTool(name)` when it needs it, and calls them as `tools.mcp__server__tool(input)`.
+
+## Where the script runs
+
+Cloudflare's executor runs the code in a new V8 isolate, and pi runs it in QuickJS on a worker thread. Claude Code runs it inside its own process. The binary is built with Bun, and the script is parsed with Bun's transpiler, rewritten to count its steps, and run with `node:vm` in one context that lives for the whole session. Variables you define in one script are still there in the next, until a restart, a resume or a fork.
+
+Running in the same process as your agent means the context has to be sealed, and it's sealed in three layers:
+
+- **No code from strings.** The context is created with string code generation and WebAssembly off, so `eval` and `new Function` throw `EvalError: Code generation from strings disallowed for this context`.
+- **No way to the host.** `import`, `require` and `process` don't exist, and a prelude deletes globals such as `ShadowRealm`, `SharedArrayBuffer` and `queueMicrotask`, then freezes every built-in and its prototype, so a script can't add a `then` to `Object.prototype` and break the host's own `await`.
+- **Copies at the edge.** Every value that crosses between the script and Claude Code is copied, and a script never awaits a promise that belongs to the host.
+
+An `import` is caught before anything runs, and the error tells the model what to use instead:
+
+```text
+Error: Module loading (import) is not available in REPL — the vm context is sealed. Use the tool globals instead: await Read({file_path: '...'}), await Glob({pattern: '...'}), the registered shell tool, etc.
+```
+
+Before the mode turns on, Claude Code even runs a self-test of the engine in a sealed context, and a build that fails it starts without Code Mode. Check the diagram below, the tool globals are the only door out of the context.
+
+<SealedRealm />
+
+## Every call is still checked
+
+This is the part I like the most. A script is one `REPL` call for the model, but for your settings it's many calls. Each `$`, `edit()` or MCP call the script makes goes through the `PreToolUse` hooks and the permission rules on its own, under its usual tool name, `Bash`, `Edit` or `mcp__server__tool`, as if the model had asked for it directly.
+
+I tested it with a deny rule, `"deny": ["Bash(touch *)"]`, and a hook that logs every call. The script runs three shell commands, and the middle one is refused. Step through it below:
+
+<CallGate />
+
+The hook saw four calls, the `REPL` call with the whole script in `tool_input.code`, and then each `Bash` call with its own command. The refused call did not crash the script. It came back as a value with `exitCode: 1` and the permission error, the script went on to `echo two`, `denied.txt` was never created, and the result carried a `<refused>` block so the model can't miss it. A deny rule on a whole MCP tool works one level earlier, the tool is not there at all, and `describeTool` answers that no tool has that name.
+
+So a hook gets two chances, it can read the script before it runs, and then it sees every call the script makes. In the normal permission modes, the `REPL` call itself is allowed and each inner call is checked. Auto mode is the exception, its classifier reviews the script once, before it runs, and not each call.
+
+One thing to keep in mind, the sandbox setting covers the shell commands a script runs, because those go through `Bash`. The JavaScript itself, with its file edits, web fetches and MCP calls, runs in the Claude Code process with the same rights as those tools have outside Code Mode.
+
+## The limits come from the runtime
+
+In the first post, `while (true) {}` hung Cloudflare's local executor, because its timeout was a `setTimeout` raced against the program, and a loop that never yields never lets the timer fire. I ran the same probe here, and Claude Code stopped it in under a second.
+
+The reason is the step counter that the rewrite adds. A script runs in turns, a turn being the code that runs from the start, a tool result or a timer until the next one, and each turn gets a budget of steps, where a step is one pass through a loop or one call of a function. Time spent waiting for a tool call is not counted, so a script that awaits tools can run for a long time, and a script that spins never gets far.
+
+<TurnBudget />
+
+The error says what happened and what to do, which matters because the model is the one reading it:
+
+```text
+RangeError: REPL: a turn ran 300000000 steps, its budget (a step is one pass through a loop or one call of a function), and was stopped. A turn is the code that runs from the script's start, a tool call's result or a timer's firing until the next tool call's result or timer. End the loop, or await a tool call or a timer in it.
+```
+
+The other limits work the same way. A script has 30 seconds of its own running time by default, memory growth during a turn is capped, and a foreground script stops after ten minutes of wall clock. A call that a script started and forgot to `await` does not run, and the result tells the model to add the `await`.
+
+## The same chain, with Code Mode off and on
+
+To measure it, I wrote a small stdio MCP server in Node with 20 mock tools for a shop. `get_order` returns about 1,200 characters of JSON with a `next_order_id`, and the ten orders in the chain are not in id order, so the only way to the end is to follow it one call at a time. The prompt asks for the sum of the totals. I ran it three times with Code Mode off and three times with it on, with Haiku 5.5 in an interactive session, and every run answered 1606.25.
+
+With Code Mode on, Haiku first ran a short script to find the tool with `searchTools`, and then wrote this:
+
+```javascript
+const seen = {};
+let id = "O-1";
+const chain = [];
+let sum = 0;
+while (id !== null) {
+  if (seen[id]) throw new Error("cycle at " + id);
+  seen[id] = true;
+  const o = await tools.mcp__mock__get_order({ id });
+  chain.push(o);
+  sum += Number(o.total);
+  id = o.next_order_id ?? null;
+}
+self.log(JSON.stringify(chain, null, 2));
+sum;
+```
+
+With Code Mode off, Claude loaded the tool with `ToolSearch` and then asked for one order per model request, and each of those requests read the whole conversation again. Toggle between the two below and step through the requests:
+
+<ChainRun />
+
+<NumberBand value="12 → 3" note="same answer">
+  model requests for the same ten dependent MCP calls. The input the model read fell from 507,166 tokens to 76,861.
 </NumberBand>
 
-The cause is the re-reading. With Code Mode off, each of the 12 requests read the whole conversation again. In the median run that grew from 37,346 tokens at the first request to 45,190 at the last. With it on, there were three requests: find the tool, run the script, answer.
+Two things make up that gap. The first request is already smaller with Code Mode on, 21,611 tokens against 37,941, because one `REPL` definition replaces the definitions of all the built-in tools. And then the off run pays for the whole conversation once per order, which is the round-trip cost the REPL description warns the model about. Most of that input was cache reads in both settings, so the bill moves less than the token count, but the waiting does not get cached: the chain took about 14 seconds with Code Mode off and 5 with it on.
 
-<LineFigure
-  title="Input tokens read by the model, added up request by request (thousands)"
-  description="With Code Mode off the total grows to 492,147 tokens over 12 requests. With Code Mode on it reaches 73,125 tokens after 3 requests."
-  series={[
-    {
-      name: "Code Mode off",
-      mark: "rose",
-      endLabel: "492k",
-      points: [[1, 37.3], [2, 74.9], [3, 113.2], [4, 152.4], [5, 192.3], [6, 232.8], [7, 274.2], [8, 316.3], [9, 359.0], [10, 402.6], [11, 447.0], [12, 492.1]],
-    },
-    {
-      name: "Code Mode on",
-      mark: "lilac",
-      endLabel: "73k",
-      points: [[1, 21.1], [2, 43.6], [3, 73.1]],
-    },
-  ]}
-  xTicks={[1, 3, 6, 9, 12]}
-  yTicks={[0, 100, 200, 300, 400, 500]}
-  yFormat={(value) => `${value}k`}
-  xLabel="Model request"
-  notes={[{ x: 3, y: 73.1, text: "answer after\n3 requests", dx: 34, dy: -60 }]}
-  caption="The median run of three per setting, Haiku 5.5 on Claude Code 2.1.329. Input includes cache reads and cache writes."
-/>
+Code Mode does not stop a model from printing too much, though. You can see it in the script above, Haiku logged all ten orders in full, about 9,000 tokens on its last request, when the sum was all it needed. The prompt tells it to keep values in variables and return only what it needs, and it didn't listen.
 
-Two other numbers moved. The first request was smaller with Code Mode on, 21,091 tokens against 37,342, because one REPL tool replaces the definitions of the built-in tools. Output fell from 948 to 562 tokens at the median. Most of the input was cache reads in both settings, so the bill moves less than the token count: 478,275 cached tokens with the flag off, 59,700 with it on.
-
-Code Mode does not stop a model from printing too much. In two of the three runs, Haiku sent all ten full orders back into its context, about 7,000 tokens, where ten numbers were enough. In the third it logged only the id, total and next id of each order, and its last request grew by 736 tokens.
-
-I also ran a task with independent calls: list ten orders, fetch each, sum. That is one run per setting, so read it as a direction. With the flag off, Haiku asked for all ten `get_order` calls in one message, so both settings took four requests. Code Mode still read less, 96,373 input tokens against 158,074, because its prompt is smaller. The wall-clock time did not improve.
-
-<RankBars
-  title="Time from prompt to answer"
-  unit="seconds"
-  rows={[
-    { label: "Chain of 10, Code Mode off", value: 14.8, mark: "rose", sub: "12 requests" },
-    { label: "Chain of 10, Code Mode on", value: 5.5, mark: "lilac", sub: "3 requests" },
-    { label: "10 in parallel, Code Mode off", value: 6.7, sub: "4 requests, one run" },
-    { label: "10 in parallel, Code Mode on", value: 7.2, mark: "lilac", sub: "4 requests, one run" },
-  ]}
-  caption="Chain rows are the median of three runs, from the prompt to the last reply in the transcript. Haiku 5.5."
-/>
-
-Code Mode pays off when each call depends on the result of the one before. When the calls are independent, parallel tool calls already remove most of the round trips.
-
-## Permissions and hooks, per call
-
-The hook log of a Code Mode chain run had 12 entries: two for `REPL` and ten for `mcp__mock__get_order`, each with its own `{"id": ...}` input. The `searchTools` calls did not reach the hook. The `REPL` entry carries the whole script in `tool_input.code`, so a hook can inspect the code before it runs.
-
-For a deny rule that matches some calls and not others, I added `"deny": ["Bash(touch *)"]` and asked for one script that runs `echo one`, `touch denied.txt` and `echo two`. The hook saw all three commands. The middle one was refused and the script went on. The script's result for that command was:
-
-```text
-exitCode: 1
-error: 'Permission denied for Bash: Permission to use Bash with command touch denied.txt has been denied.'
-```
-
-The REPL result also listed it under "Tool calls that were refused while this script ran", and `denied.txt` was not created.
-
-A deny rule on a whole MCP tool works differently: the tool is removed. With `"deny": ["mcp__mock__get_customer"]`, Claude's script got this from `describeTool`:
-
-```text
-describeTool: no tool named mcp__mock__get_customer. searchTools('words') finds one.
-```
-
-With the flag off, the same rule made `ToolSearch` return "No matching deferred tools found." In both settings the tool does not exist for Claude.
-
-Three parts of the model are new:
-
-- **Auto mode** reviews each script once, before it runs, and not each tool call. The classifier cannot see values that the script computes, such as a path taken from search output. Rules and hooks still run per call.
-- **`ask: ["REPL"]`** asks for approval of every script before it starts.
-- **The sandbox** covers the shell commands a script runs. The JavaScript and its file, web and MCP calls run outside it, in the Claude Code process.
-
-Output checks moved too. A `PostToolUse` hook that matches `REPL` can rewrite what Claude reads through `updatedToolOutput`. Since 2.1.328, `UserPromptSubmit` hooks no longer receive script output. Since 2.1.329, a `PreToolUse` hook that errors no longer refuses a script's call; set `"onFailure": "block"` on a hook that must refuse.
-
-<ClaudeCodeModeChecks />
-
-## How it differs from programmatic tool calling
-
-The Claude API has a related feature, programmatic tool calling. There, Claude writes Python that runs in an Anthropic code execution container. Tools opt in with `allowed_callers`, and each call pauses the code until your application returns a `tool_result`. MCP connector tools cannot be called that way.
-
-Code Mode is the local counterpart. The language is JavaScript, the host is the Claude Code process, and every tool the session has is callable, MCP servers included. Your permission rules and hooks are the place to put checks, because Claude Code runs each call itself.
-
-The time limits differ in the same direction. A programmatic call that your application does not answer in about 4 minutes raises a `TimeoutError` inside the Python, and each cell has 90 seconds of wall clock. A Code Mode script has 30 seconds of its own running time, 10 minutes of wall clock in the foreground, and an MCP call inside it waits up to 10 minutes. Time spent waiting on a permission prompt, a plan approval or an MCP form does not count toward the 10 minutes since 2.1.328 and 2.1.329. On the API side your tools must answer within minutes; in Code Mode a slow approval does not kill the script.
+I also ran the same ten orders as independent calls, with the ids given in the prompt. With Code Mode off, Haiku asked for all ten in one message as parallel tool calls, so both settings took three requests and about the same time, and Code Mode only won on the smaller prompt. The gain is in the chains, where each call needs the result of the one before.
 
 ## When to leave it off
 
-Code Mode earns its keep on chains of dependent calls, where it removed 9 of 12 model requests in my runs. On the parallel task it read less input but took slightly longer, so for work that the model already batches in one message the gain is the smaller prompt, not the wall clock.
+The costs are mostly about control. Auto mode reviews a script once, so a destructive call whose target the script computes at run time is judged on the code and not on the value. File edits and MCP calls from a script don't go through the shell sandbox, which is the same as without Code Mode, but it's easier to forget when one tool call does fifty things. A session that started in Code Mode can be resumed only with Code Mode on. And it's young, the changelog since its first release is full of Code Mode fixes, so for a team the managed setting `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` keeps it off until the stable channel catches up.
 
-The costs are in control and in operations. Auto mode reviews the script once, so a destructive call whose target the script computes is judged on the code, not on the value. The sandbox setting covers only the shell commands a script runs; file edits, web fetches and MCP calls from the script run in the Claude Code process with its full rights, which is the same as outside Code Mode but easier to forget when one tool call does 200 things. A session started with Code Mode can be resumed only with it on. And the feature is young: the stable channel has 2.1.323, while the releases since have fixed scripts that held earlier values, lost tools or ran into the ten-minute limit during a prompt. For a team, the managed setting `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=0` keeps it off until the fixes reach stable.
+## Next in this series
+
+The next post looks at how OpenCode does code mode, and the fifth one compares all of them side by side.
 
 ## Sources
 
@@ -262,6 +175,7 @@ The costs are in control and in operations. Auto mode reviews the script once, s
 - [Permissions (Claude Code docs)](https://code.claude.com/docs/en/permissions)
 - [Hooks reference (Claude Code docs)](https://code.claude.com/docs/en/hooks)
 - [Sandboxing (Claude Code docs)](https://code.claude.com/docs/en/sandboxing)
-- [Code execution tool (Claude API docs)](https://platform.claude.com/docs/en/agents-and-tools/tool-use/code-execution-tool)
 - [Programmatic tool calling (Claude API docs)](https://platform.claude.com/docs/en/agents-and-tools/tool-use/programmatic-tool-calling)
+- [`node:vm` (Node.js docs)](https://nodejs.org/api/vm.html)
 - [@anthropic-ai/claude-code on npm](https://www.npmjs.com/package/@anthropic-ai/claude-code)
+- [Bun](https://bun.sh)
