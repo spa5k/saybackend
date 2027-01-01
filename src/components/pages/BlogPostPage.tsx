@@ -17,6 +17,7 @@ import {
   getPostForLocale,
   getRelatedPosts,
   localizedPosts,
+  postTranslationLocales,
 } from '@/lib/content'
 import { heroOf } from '@/lib/heroes'
 import { localizedBlogHref, STRINGS } from '@/lib/i18n'
@@ -24,9 +25,8 @@ import type { UiLocale } from '@/lib/i18n'
 import { markOf } from '@/lib/marks'
 
 /**
- * The blog post page for any locale. Translated posts render their
- * translation; untranslated locales render the English body with a notice
- * and canonical back to the English original.
+ * The blog post page for any locale. A post without a visible translation
+ * never gets here: its route redirects to the English post.
  */
 export function BlogPostPage({
   locale,
@@ -88,12 +88,10 @@ export function BlogPostPage({
       />
       <LocaleSwitcher
         current={locale}
+        locales={['en', ...postTranslationLocales(englishPost)]}
         hrefFor={(forLocale) => localizedBlogHref(forLocale, post.slug)}
       />
       {post.wip ? <div className="page-narrow wip-note">{t.wip}</div> : null}
-      {post.untranslated && locale !== 'en' ? (
-        <div className="page-narrow translation-note">{t.untranslated}</div>
-      ) : null}
       <div className="post-body">
         <Suspense fallback={null}>
           <Content

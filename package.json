@@ -8,10 +8,10 @@
     "#/*": "./src/*"
   },
   "scripts": {
-    "dev": "node scripts/sync-outrank.mjs && vite dev --port 3000",
+    "dev": "vite dev --port 3000",
     "start": "vite dev --port 3000",
     "generate-routes": "tsr generate",
-    "build": "node scripts/sync-outrank.mjs --required && vite build && node scripts/finalize-static-build.mjs",
+    "build": "vite build && node scripts/finalize-static-build.mjs",
     "preview": "vite preview",
     "verify:routes": "node scripts/verify-routes.mjs",
     "lint": "eslint",

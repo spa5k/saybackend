@@ -144,6 +144,21 @@ const translations: Record<Locale, Map<string, TranslationEntry>> = {
   ja: collectTranslations(translationFrontmatterJa, translationModulesJa),
 }
 
+/**
+ * Posts that show their translations: the three newest. The other
+ * `index.<locale>.mdx` files stay in the repo but are hidden, and their URLs
+ * redirect to the English post. Add a folder id here to show a translation.
+ */
+const TRANSLATED_POST_IDS = new Set([
+  '2026-nov-code-mode-explained',
+  '2026-nov-solid-2-async-reactive-graph',
+  '2026-nov-saybackend-redesign',
+])
+
+function getTranslation(locale: Locale, id: string) {
+  return TRANSLATED_POST_IDS.has(id) ? translations[locale].get(id) : undefined
+}
+
 const readingTimes: Record<string, number> = {
   '2025-jun-uuidv7-postgres': 17,
   '2026-jan-recreating-planetscale-pg-strict-in-rust': 13,
@@ -269,14 +284,14 @@ export type LocalizedPost = Post & {
 
 /** Locales in which the post has a real translation. */
 export function postTranslationLocales(post: Post): Array<Locale> {
-  return CONTENT_LOCALES.filter((locale) => translations[locale].has(post.id))
+  return CONTENT_LOCALES.filter((locale) => getTranslation(locale, post.id))
 }
 
 const TRANSLATED_FIELDS = ['title', 'seoTitle', 'description', 'faqs'] as const
 
 function localizePost(locale: UiLocale, base: Post): LocalizedPost {
   if (locale === 'en') return { ...base, locale: 'en', untranslated: false }
-  const translation = translations[locale].get(base.id)
+  const translation = getTranslation(locale, base.id)
   if (!translation) {
     return {
       ...base,
@@ -316,9 +331,11 @@ function localizePost(locale: UiLocale, base: Post): LocalizedPost {
   }
 }
 
-/** All published posts, titles/descriptions/bodies localized where available. */
+/** Every published post in English; for other locales, only translated posts. */
 export function localizedPosts(locale: UiLocale): Array<LocalizedPost> {
-  return posts.map((post) => localizePost(locale, post))
+  return posts
+    .map((post) => localizePost(locale, post))
+    .filter((post) => !post.untranslated)
 }
 
 /** One post for a locale; falls back to the English body when untranslated. */

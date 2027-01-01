@@ -1,4 +1,4 @@
-import { createFileRoute, notFound } from '@tanstack/react-router'
+import { createFileRoute, notFound, redirect } from '@tanstack/react-router'
 
 import { BlogPostPage } from '@/components/pages/BlogPostPage'
 import {
@@ -31,9 +31,17 @@ export const Route = createFileRoute('/$locale/blog/$slug')({
     const post = getPostForLocale(params.slug, params.locale)
     const englishPost = getPost(params.slug)
     if (!post || !englishPost) throw notFound()
+    // No visible translation: send the reader to the English post. The redirect
+    // is temporary, because a hidden translation can come back.
+    if (post.untranslated) {
+      throw redirect({
+        to: '/blog/$slug/',
+        params: { slug: post.slug },
+        statusCode: 302,
+      })
+    }
     return {
       locale: params.locale,
-      untranslated: post.untranslated,
       slug: post.slug,
       title: post.title,
       seoTitle: post.seoTitle,
@@ -54,19 +62,12 @@ export const Route = createFileRoute('/$locale/blog/$slug')({
     const locale = loaderData.locale
     const t = STRINGS[locale]
     const localizedPath = `/${locale}/blog/${loaderData.slug}`
-    const englishUrl = `${SITE.origin}/blog/${loaderData.slug}/`
-    // Untranslated pages borrow the English body, so their canonical is the
-    // English original; translated pages are canonical themselves.
-    const canonical = loaderData.untranslated ? englishUrl : undefined
-    const url = loaderData.untranslated
-      ? englishUrl
-      : `${SITE.origin}${localizedPath}/`
+    const url = `${SITE.origin}${localizedPath}/`
     const articleTags = loaderData.tags.slice(0, 12)
     return seo({
       title: loaderData.seoTitle ?? loaderData.title,
       description: loaderData.description,
       path: localizedPath,
-      canonical,
       locale: loaderData.locale,
       image: loaderData.ogImage,
       type: 'article',
@@ -104,11 +105,7 @@ export const Route = createFileRoute('/$locale/blog/$slug')({
             dateModified: toIsoDateTime(loaderData.updated ?? loaderData.date),
             description: loaderData.description,
             mainEntityOfPage: { '@type': 'WebPage', '@id': url },
-            // Untranslated pages serve the English body, so the schema must
-            // describe the English article the canonical points at.
-            inLanguage: loaderData.untranslated
-              ? 'en'
-              : LOCALE_META[loaderData.locale].htmlLang,
+            inLanguage: LOCALE_META[loaderData.locale].htmlLang,
             about: articleTags,
             keywords: articleTags.join(', '),
           },

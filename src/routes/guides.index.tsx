@@ -1,4 +1,4 @@
-import { Link, createFileRoute } from '@tanstack/react-router'
+import { Link, createFileRoute, notFound } from '@tanstack/react-router'
 import { PageHero } from '@/components/paper/PageHero'
 
 import { formatDate } from '@/lib/content'
@@ -12,6 +12,9 @@ const META = {
 }
 
 export const Route = createFileRoute('/guides/')({
+  beforeLoad: () => {
+    if (!guides.length) throw notFound()
+  },
   head: () =>
     seo({
       ...META,
@@ -48,7 +51,6 @@ function GuidesIndex() {
         meta={META.description}
       />
       <section className="page-frame archive-page">
-        {guides.length ? null : <p>No guides published yet.</p>}
         {[...byYear].map(([year, yearGuides]) => (
           <section className="archive-year" key={year}>
             <h2>{year}</h2>

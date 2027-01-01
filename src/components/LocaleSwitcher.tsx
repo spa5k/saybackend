@@ -7,18 +7,22 @@ import type { UiLocale } from '@/lib/i18n'
  */
 export function LocaleSwitcher({
   current,
+  locales = UI_LOCALES,
   hrefFor,
 }: {
   current: UiLocale
+  /** Locales to offer; the switcher is hidden when there is only one. */
+  locales?: ReadonlyArray<UiLocale>
   hrefFor: (locale: UiLocale) => string
 }) {
+  if (locales.length < 2) return null
   return (
     <nav
       className="locale-links page-narrow"
       aria-label={STRINGS[current].language}
     >
       <span className="locale-links-label">{STRINGS[current].language}</span>
-      {UI_LOCALES.map((locale) =>
+      {locales.map((locale) =>
         locale === current ? (
           <b key={locale} aria-current="page">
             {LOCALE_META[locale].name}

@@ -210,7 +210,6 @@ const config = defineConfig({
     tanstackStart({
       pages: [
         { path: '/404' },
-        { path: '/guides' },
         { path: '/rss.xml' },
         { path: '/llms.txt' },
         { path: '/search-index.json' },
@@ -221,7 +220,9 @@ const config = defineConfig({
         enabled: true,
         crawlLinks: true,
         autoStaticPathsDiscovery: true,
-        filter: ({ path }) => !path.endsWith('.md'),
+        // Guides are hidden (src/lib/guides.ts) and return 404.
+        filter: ({ path }) =>
+          !path.endsWith('.md') && !path.startsWith('/guides'),
         failOnError: true,
       },
     }),

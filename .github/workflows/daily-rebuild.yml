@@ -1,7 +1,8 @@
-name: Sync Outrank guides
+name: Daily rebuild
 
-# Cloudflare Workers Builds deploys the site and pulls Outrank articles at build
-# time. This job asks Cloudflare for a fresh build daily so new articles go live.
+# A post with a future date stays hidden until a build on or after that date.
+# This job asks Cloudflare for a fresh build daily so scheduled posts go live.
+# Outrank is paused, so the build no longer pulls its articles.
 on:
   schedule:
     - cron: '35 18 * * *' # daily, 18:35 UTC = 00:05 IST, so a post goes out at the start of its IST day
@@ -23,7 +24,7 @@ jobs:
           fi
           curl --fail --silent --show-error -X POST "$DEPLOY_HOOK"
       # Builds finish in ~5 minutes; then submit the sitemap so new and changed
-      # guides reach IndexNow search engines.
+      # posts reach IndexNow search engines.
       - name: Wait for deploy
         run: sleep 360
       - name: Ping IndexNow

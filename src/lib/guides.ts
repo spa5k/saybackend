@@ -10,11 +10,23 @@ const synced = import.meta.glob<Array<Article>>(
   },
 )
 
+/**
+ * Outrank is paused (January 2027): no article is synced, and the synced ones
+ * are hidden. /guides and every guide return 404 and leave the sitemap. To
+ * bring them back, build with VITE_GUIDES_ENABLED=true, remove the /guides
+ * filter in vite.config.ts, add the sync script to `build` in package.json,
+ * and restore the footer link in SiteShell.tsx.
+ */
+const guidesEnabled = import.meta.env.VITE_GUIDES_ENABLED === 'true'
+
 export type Guide = Article & { href: string }
 
-export const guides: Array<Guide> = (Object.values(synced)[0] ?? []).map(
-  (article) => ({ ...article, href: `/guides/${article.slug}` }),
-)
+export const guides: Array<Guide> = guidesEnabled
+  ? (Object.values(synced)[0] ?? []).map((article) => ({
+      ...article,
+      href: `/guides/${article.slug}`,
+    }))
+  : []
 
 export function getGuide(slug: string) {
   return guides.find((guide) => guide.slug === slug)

@@ -3406,13 +3406,3 @@ html {
   color: var(--ink);
 }
 
-/* Notice shown when a localized page falls back to the English body */
-.translation-note {
-  max-width: 620px;
-  border: 1px dashed var(--muted);
-  border-radius: 8px;
-  margin-bottom: 24px;
-  padding: 12px 16px;
-  color: var(--muted);
-  font-size: 14px;
-}

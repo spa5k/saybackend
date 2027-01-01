@@ -188,7 +188,6 @@ function SiteFooter() {
           <a href="/topics/">Topics</a>
           <a href="/projects/">Projects</a>
           <a href="/about/">About</a>
-          <a href="/guides/">Guides</a>
           <a href="/rss.xml">RSS</a>
           <a href="/hiring/">Work with me</a>
           <a href="mailto:hello@kamran.sh">Email</a>
