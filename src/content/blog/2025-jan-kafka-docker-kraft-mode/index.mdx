@@ -1,7 +1,8 @@
 ---
 title: "Run Kafka Locally with Docker Compose and KRaft Mode"
-description: "Start Apache Kafka locally with Docker Compose and KRaft mode, avoid ZooKeeper, configure advertised listeners, and verify the broker with Kafka UI."
+description: "A tested Docker Compose file for one Kafka 4.4 broker in KRaft mode with Kafka UI, and how to fix the advertised listener error that breaks most local setups."
 date: "2025-01-28"
+updated: "2027-01-01"
 oldPath: "05-kafka-in-docker-kraft"
 tags:
   - "kafka"
@@ -9,21 +10,9 @@ tags:
   - "kraft"
   - "streaming"
   - "apache-kafka"
-faqs:
-  - question: "What is KRaft mode in Kafka?"
-    answer: "KRaft (Kafka Raft) replaces ZooKeeper with Kafka’s built-in metadata quorum. It simplifies local setups and aligns with Kafka’s newer architecture."
-  - question: "Do I still need ZooKeeper for local development?"
-    answer: "Not if you use KRaft mode. This guide shows a Docker setup that runs Kafka without ZooKeeper."
-  - question: "How do I create topics in a local Kafka Docker setup?"
-    answer: "You can create topics via the Kafka CLI inside the container, or by using a UI tool connected to the broker. Either way, the broker must be reachable from your host/network."
-  - question: "What’s the most common Docker networking issue with Kafka?"
-    answer: "Advertised listeners. If the broker advertises the wrong host/port, clients can connect initially but fail when they receive the broker’s advertised address."
-  - question: "Is KRaft production-ready?"
-    answer: "It depends on your Kafka version and operational requirements. For local development, it’s an excellent default; for production, follow Kafka’s official guidance for your target version."
 ogImage: "/images/5-kafka-docker/kafka_docker_kraft_og.png"
 ---
 
-import Callout from "@/components/mdx/Callout";
 import { Picture } from "@/components/mdx/Picture";
 import TopicCreation from "./1_kafka_ui_topic_creation.png";
 import BasicTxt from "./2_basic_text_messages.png";
@@ -31,41 +20,16 @@ import StructuredJson from "./3_json_message.png";
 import MessagesOnUI from "./4_messages_on_ui.png";
 import { KraftCompare } from "@/components/react/blog/kafka/KraftCompare";
 
-## Why KRaft Mode Matters
+I wanted to set up Kafka for my local development, and it took quite a few tries, ngl, mostly because of one setting, `KAFKA_ADVERTISED_LISTENERS`. So here is the full Compose file first, and then the parts of it that matter.
 
-<Callout type="info">
-  **Direct answer:** For local Kafka development in 2026, use a single Kafka
-  broker in KRaft mode plus Kafka UI. The critical setting is
-  `KAFKA_ADVERTISED_LISTENERS`; if it points at the wrong host or port, clients
-  will connect once and then fail on broker metadata.
-</Callout>
+It runs one broker and a UI, nothing else. There's no ZooKeeper container, since Kafka now keeps its own metadata using KRaft, and from Kafka 4.0 onwards ZooKeeper mode is removed completely, so every new setup is a KRaft setup.
 
-Kafka Raft Metadata (KRaft) is a new mode for Apache Kafka that eliminates the need for Zookeeper. It was introduced in KIP-500 to remove the kafka dependency on Zookeeper.
-Apache Kafka traditionally required Zookeeper for cluster coordination - until KRaft (Kafka Raft Metadata) mode arrived. This update eliminates Zookeeper dependencies while improving:
-
-<KraftCompare />
-
-> Source for the comparison: [Kafka Raft Metadata (KRaft) mode](https://developer.confluent.io/learn/kraft/)
-
-- **Simplified architecture**: Fewer moving parts
-- **Faster recovery**: Metadata changes happen in milliseconds
-- **Easier scaling**: More predictable cluster behavior
-
-I recently wanted to setup Kafka for my local development, and after quite a few tries, ngl, I was finally able to do it. Let's show you how it went.
-
-This guide focuses on the local broker loop. If you are also tightening deployment fundamentals, see the [Next.js self-hosting guide](/blog/2024-sep-nextjs-deploy-any-server/) and the [Go Docker image optimization guide](/blog/2024-jun-golang-dockerfile-optimized/) for the same container-first production mindset.
-
-## Prerequisites
-
-- Docker (Latest version?)
-- 4GB+ free memory (Kafka containers can be hungry)
-
-## Complete Docker Compose Setup
+## The Compose file
 
 ```yaml
 services:
   kafka:
-    image: apache/kafka:latest
+    image: apache/kafka:4.4.0
     container_name: broker
     environment:
       KAFKA_NODE_ID: 1
@@ -78,23 +42,26 @@ services:
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
     ports:
-      - "9094:9094"
+      - "127.0.0.1:9094:9094"
     healthcheck:
       test:
         [
           "CMD-SHELL",
-          "./opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1",
+          "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1",
         ]
       interval: 10s
       timeout: 10s
       retries: 5
 
   kafka-ui:
-    image: provectuslabs/kafka-ui:latest
+    image: ghcr.io/kafbat/kafka-ui:v1.5.1
     container_name: kafka-ui
     ports:
-      - "8088:8080"
+      - "127.0.0.1:8088:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: broker:9092
@@ -102,73 +69,58 @@ services:
     depends_on:
       kafka:
         condition: service_healthy
+
+volumes:
+  kafka-data:
 ```
 
-**Kafka Configuration:**
-
-- `KAFKA_NODE_ID`: Unique identifier for the broker
-- `KAFKA_PROCESS_ROLES`: Broker and controller roles
-- `KAFKA_LISTENERS`: Listeners for different protocols
-- `KAFKA_ADVERTISED_LISTENERS`: Addresses advertised to clients
-- `KAFKA_LISTENER_SECURITY_PROTOCOL_MAP`: Security protocol map
-- `KAFKA_INTER_BROKER_LISTENER_NAME`: Inter-broker listener name
-- `KAFKA_CONTROLLER_QUORUM_VOTERS`: Controller quorum voters
-- `KAFKA_CONTROLLER_LISTENER_NAMES`: Controller listener names
-- `KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR`: Offsets topic replication factor
-- `KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR`: Transaction state log replication factor
-- `KAFKA_TRANSACTION_STATE_LOG_MIN_ISR`: Transaction state log minimum ISR
-
-## Cluster Management Commands
-
-**Start all services:**
+Save it as `docker-compose.yml`, and start it:
 
 ```bash
-docker-compose up -d
+docker compose up -d
 ```
 
-**Verify running containers:**
+With the images already pulled, it took 11 seconds on my machine until the broker was healthy and the UI had started. The UI waits for the broker because of the `service_healthy` condition. Both of them together used around 670 MB of memory when idle, 390 for the broker and 280 for the UI.
 
-```bash
-docker ps --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+```text
+NAMES      STATUS                    PORTS
+kafka-ui   Up 18 seconds             127.0.0.1:8088->8080/tcp
+broker     Up 29 seconds (healthy)   127.0.0.1:9094->9094/tcp
 ```
 
-**Expected output:**
+There are three things I changed from the first version of this post:
 
-```
-NAMES     STATUS              PORTS
-broker            Up 4 minutes (healthy)    9092/tcp, 0.0.0.0:9094->9094/tcp
-kafka-ui          Up 4 minutes              0.0.0.0:8088->8080/tcp
-```
+- **Pinned versions** - It was `latest` for both images earlier, now it's Kafka 4.4.0 and Kafka UI 1.5.1, so the file does not break by itself one day.
+- **A different UI image** - `provectuslabs/kafka-ui` had its last release in April 2024. The project continues as [kafbat/kafka-ui](https://github.com/kafbat/kafka-ui), it takes the same environment variables, so only the image name changes.
+- **A volume** - Without it, `docker compose down` deletes your topics as well. With the `kafka-data` volume, they are still there on the next `up`.
 
-## Monitoring with Kafka UI
+If you do want to start clean, `docker compose down -v` removes the volume too.
 
-After starting containers, access http://localhost:8088 to:
+## The setting that breaks everything
 
-- View real-time broker status
-- Inspect topic configurations
-- Monitor consumer lag
-- Explore message payloads
-- Manage ACLs (access control lists)
+When a client connects to Kafka, the address you give it is only used for the first request. The broker replies with its own address, the advertised one, and the client uses that for everything after it. So if the advertised address is wrong for where your client runs, the first connection works and then everything fails, which is quite confusing when you see it for the first time.
 
-## Connection URLs to use in your applications
+That's why the file has two listeners for clients:
 
-You will need to connect to the broker using the following URL:
-
-- If running outside of docker:
-
-```
-localhost:9094
+```yaml
+KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://broker:9092,EXTERNAL://localhost:9094
 ```
 
-- If running inside of docker:
+- **`broker:9092`** - for the containers in the same Compose network, like Kafka UI, or your app if it runs in Docker too.
+- **`localhost:9094`** - for anything on your own machine, like an app that you started from the terminal.
 
+The `CONTROLLER` listener on 9093 is for KRaft itself, your app never uses it.
+
+To see the failure, I ran a client in a container outside of this network, and pointed it to `host.docker.internal:9094`. It can reach the port without any problem, but the broker tells it to go to `localhost:9094`, and inside that container, there's nothing on localhost:
+
+```text
+WARN [AdminClient clientId=adminclient-1] Connection to node 1 (localhost/127.0.0.1:9094) could not be established. Node may not be available.
 ```
-broker:9092
-```
 
-## Topic Management: CLI vs UI
+Look at the address in the warning. If it's not the one you have configured in your client, it's the advertised listener, not your network. Either put the container in the same network and use `broker:9092`, or add one more listener with an address that it can reach.
 
-**Command-line creation:**
+## Create a topic
 
 ```bash
 docker exec broker /opt/kafka/bin/kafka-topics.sh \
@@ -179,22 +131,20 @@ docker exec broker /opt/kafka/bin/kafka-topics.sh \
   --replication-factor 1
 ```
 
-**UI alternative:**
+The replication factor has to be 1, as there's only one broker. Here `localhost:9092` works because the command runs inside the broker container.
 
-1. Navigate to Topics → Create Topic
-2. Set partitions/replication
-3. Click "Submit"
+You can also do it from the UI at [localhost:8088](http://localhost:8088), from Topics, then Add a Topic.
 
 <Picture
   src={TopicCreation}
-  alt="Kafka UI topic creation"
+  alt="Creating a topic in Kafka UI"
   inferSize
   formats={["avif", "webp"]}
 />
 
-## Message Production Patterns
+## Send and read messages
 
-**Basic text messages:**
+For plain text, start the console producer, and each line you type is one message:
 
 ```bash
 docker exec -it broker /opt/kafka/bin/kafka-console-producer.sh \
@@ -204,62 +154,61 @@ docker exec -it broker /opt/kafka/bin/kafka-console-producer.sh \
 
 <Picture
   src={BasicTxt}
-  alt="Kafka console producer"
+  alt="Kafka console producer with text messages"
   inferSize
   formats={["avif", "webp"]}
 />
 
-**Structured JSON:**
+For JSON, it's easier to pipe it. Note that it's `-i` here and not `-it`, as there's no terminal attached to a pipe:
 
 ```bash
-# Using jq for JSON formatting
-echo '{"id":1001, "amount":49.99}' | jq -c | docker exec -i broker /opt/kafka/bin/kafka-console-producer.sh \
+echo '{"id":1001, "amount":49.99}' | docker exec -i broker /opt/kafka/bin/kafka-console-producer.sh \
   --topic orders \
   --bootstrap-server localhost:9092
 ```
 
 <Picture
   src={StructuredJson}
-  alt="Kafka console producer"
+  alt="Kafka console producer with a JSON message"
   inferSize
   formats={["avif", "webp"]}
 />
 
-You can also see the messages on the UI:
+And to read them back from the start:
+
+```bash
+docker exec broker /opt/kafka/bin/kafka-console-consumer.sh \
+  --topic orders \
+  --from-beginning \
+  --bootstrap-server localhost:9092
+```
+
+The UI shows the same messages, and for browsing them, it's a lot nicer than the console.
 
 <Picture
   src={MessagesOnUI}
-  alt="Kafka messages on UI"
+  alt="Messages of a topic in Kafka UI"
   inferSize
   formats={["avif", "webp"]}
 />
 
-## Troubleshooting Checklist
+## What KRaft changed
 
-**Brokers not connecting?**
+Earlier, Kafka kept its metadata, like which broker leads which partition, in a separate ZooKeeper cluster. With KRaft, some of the Kafka nodes act as controllers and keep that metadata in a Raft log of their own. In this setup, one node does both jobs, which is what `KAFKA_PROCESS_ROLES: broker,controller` means.
 
-- Check port conflicts with `netstat -tuln | grep 9092`
+<KraftCompare />
 
-**UI not showing topics?**
+You can ask the broker about its quorum as well:
 
-- Ensure bootstrap servers match in UI config
-- Check container logs: `docker logs kafka-ui`
+```bash
+docker exec broker /opt/kafka/bin/kafka-metadata-quorum.sh \
+  --bootstrap-server localhost:9092 describe --status
+```
 
-## When to Choose This Setup
+With one node, it's the leader and the only voter, so there's nobody to take over if it goes down. The listeners also have no authentication or encryption. Both are fine for local work and CI, which is also why I bind the ports to `127.0.0.1`, but don't take this file to production.
 
-**Good for:**
+## Sources
 
-- Local development
-- CI/CD pipelines
-- Prototyping new features
-
-**Not for:**
-
-- Production deployments
-- High-availability requirements
-- Sensitive data handling
-
-## Learn More
-
-- [Kafka Raft Metadata (KRaft) mode](https://developer.confluent.io/learn/kraft/)
-- [More details on KRaft](https://docs.confluent.io/platform/current/kafka-metadata/kraft.html#kraft-overview)
+- [KRaft overview, Confluent](https://developer.confluent.io/learn/kraft/)
+- [Apache Kafka documentation](https://kafka.apache.org/documentation/)
+- [kafbat/kafka-ui](https://github.com/kafbat/kafka-ui)

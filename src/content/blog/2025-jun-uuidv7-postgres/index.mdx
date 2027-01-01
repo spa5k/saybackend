@@ -1,8 +1,9 @@
 ---
 title: "PostgreSQL UUIDv7: Native UUIDv7 vs Extensions and Benchmarks"
 seoTitle: "PostgreSQL UUIDv7: uuidv7() vs uuid_generate_v7 Benchmarks"
-description: "Compare native uuidv7() in PostgreSQL 18 with uuid_generate_v7 on Postgres 17, ULID, and TypeID: real benchmarks, size, index locality, and advice."
+description: "Native uuidv7() in PostgreSQL 18 against three SQL functions for older versions: time per ID, ordering, index size, and how to move a table from UUIDv4."
 date: "2025-06-13"
+updated: "2027-01-01"
 draft: false
 wip: false
 tags:
@@ -14,68 +15,32 @@ tags:
   - "benchmarking"
   - "postgresql"
   - "backend development"
-faqs:
-  - question: "What is UUIDv7 (and why would I use it)?"
-    answer: "UUIDv7 is a time-ordered UUID variant. It keeps the uniqueness benefits of UUIDs while making inserts and index locality behave more like increasing IDs (often reducing b-tree churn compared to random UUIDv4)."
-  - question: "Does PostgreSQL support UUIDv7 natively?"
-    answer: "Newer PostgreSQL versions include built-in UUIDv7 generation support (for example, PostgreSQL 18 adds native UUIDv7 functions). If you're on an older version, you can still generate UUIDv7 in the app layer or via extensions/custom functions."
-  - question: "Is UUIDv7 better than ULID or TypeID?"
-    answer: "It depends on your constraints. UUIDv7 is standard and widely supported; ULID is popular and readable; TypeID adds type prefixes for clarity. This post benchmarks the tradeoffs so you can choose based on latency, storage, and operational ergonomics."
-  - question: "How do I index UUIDv7 efficiently?"
-    answer: "A normal b-tree index works well. Because UUIDv7 values are roughly time-ordered, inserts tend to hit nearby pages, which can reduce page splits and improve cache behavior versus fully random UUIDs."
-  - question: "Should I use UUIDv7 as a primary key?"
-    answer: "Often yes for distributed systems where you want globally unique IDs without coordination. Still consider tradeoffs like storage size, human ergonomics, and whether you need sequential integers for legacy integrations."
 slug: uuidv7-postgres-comparison
 ogImage: "/images/uuidv7-postgres-og.png"
 ---
 
 import Callout from "@/components/mdx/Callout";
 import GitHubRepoCard from "@/components/mdx/GitHubRepoCard";
-import { Picture } from "@/components/mdx/Picture";
-import { BlockRows } from "@/components/paper/BlockRows";
-import { DotMatrix } from "@/components/paper/DotMatrix";
-import { LineFigure } from "@/components/paper/LineFigure";
-import { DecisionList, ProsCons } from "@/components/paper/Lists";
-import { PairedDots } from "@/components/paper/PairedDots";
+import { DecisionList } from "@/components/paper/Lists";
+import { NumberBand } from "@/components/paper/NumberBand";
 import { RankBars } from "@/components/paper/RankBars";
 import { SegmentBar } from "@/components/paper/SegmentBar";
-import { StepStrings } from "@/components/paper/StepStrings";
-import performanceData from "./benchmark_data/performance_summary.json";
-import analysisData from "./data/analysis-data.json";
-import decisionData from "./data/decision-matrix.json";
-import featureData from "./data/feature-comparison.json";
-import rankingData from "./data/ranking-data.json";
 
-## Introduction
+If you are on PostgreSQL 18 or newer, use `uuidv7()`, it's built in, it costs the same as a UUIDv4 to generate, and it's much nicer to your index. On 17 and older, a small SQL function does the job, and there are three of them below with their trade-offs.
 
-<Callout type="info">
-  **Direct answer:** UUIDv7 is usually the best UUID-shaped primary key for new
-  PostgreSQL systems that need globally unique IDs and better index locality
-  than UUIDv4. PostgreSQL 18's native `uuidv7()` is the cleanest option when you
-  can run it; older versions can use application-side generation or a measured
-  custom function.
+I first wrote this post when PostgreSQL 18 was still in beta, and I have now run everything again on 18.7 and 17.12.
+
+<Callout type="warning">
+  The older version of this post had some mistakes, which are fixed here. It
+  passed a timestamp to `uuidv7()`, which takes an interval. Its ULID and TypeID
+  functions did not generate valid ULIDs or TypeIDs, so if you copied those,
+  please replace them. And its benchmark mostly measured the trip between the
+  client and the server, not the functions.
 </Callout>
 
-Choosing the right unique identifier strategy is critical for database performance and application scalability. While UUIDv4 has been the go-to choice for distributed systems, the new UUIDv7 standard introduces time-ordered identifiers that maintain randomness while providing natural sorting capabilities.
+## What's different in a UUIDv7
 
-PostgreSQL 18's introduction of native UUIDv7 support marks a turning point in this landscape. Our comprehensive benchmarking shows the native implementation lands within ~4% of UUIDv4 while adding time-ordered benefits that were previously considered a performance trade-off.
-
-This analysis examines five different identifier implementations with real-world performance data, helping you make informed decisions for your PostgreSQL applications.
-
-If you are evaluating PostgreSQL behavior beyond ID generation, the related [pg_strict in Rust experiment](/blog/recreating-planetscale-pg-strict-in-rust/) covers safer query execution patterns and the tradeoffs of enforcing database guardrails closer to Postgres.
-
-<Callout type="info">
-  **TL;DR:** PostgreSQL 18's native **uuidv7() now ships and matches UUIDv4
-  within a few microseconds** (74.3 vs 71.6 μs per operation) with **throughput
-  parity around 21.7K ops/sec**. The fastest UUIDv7 option is **uuidv7_custom on
-  PG18 at 71.8 μs**, landing within 0.6% of UUIDv4. PostgreSQL 17 remains highly
-  competitive with similar numbers. Zero collisions detected across all
-  implementations.
-</Callout>
-
-## Understanding UUIDv7
-
-Before diving into implementations, let's understand what makes UUIDv7 special. Unlike its predecessor UUIDv4 (which is completely random), UUIDv7 incorporates a timestamp, making it naturally sortable by creation time.
+A UUIDv4 is random from start to end. A UUIDv7 starts with the time in milliseconds, and the random part comes after it, so the newer IDs sort after the older ones. It's still 128 bits, and it goes in the same `uuid` column.
 
 <SegmentBar
   bleed
@@ -90,50 +55,70 @@ Before diving into implementations, let's understand what makes UUIDv7 special. 
   pattern="TTTTTTTT-TTTT-7RRR-VARR-RRRRRRRRRRRR"
 />
 
-The structure consists of:
+Why it matters is the primary key index. With random IDs, each insert goes to some random page of the B-tree, and the pages get split all over the place. With time-ordered IDs, all the inserts go to the right end of it, similar to a `bigserial`.
 
-- **48 bits**: Unix timestamp in milliseconds
-- **4 bits**: Version field (0111 binary = 7)
-- **12 bits**: Random data or sub-millisecond precision
-- **2 bits**: Variant field
-- **62 bits**: Additional random data
+<NumberBand value="301 MB" note="against 387 MB for UUIDv4">
+  primary key index after 10 million inserts with `uuidv7()`, on PostgreSQL 19. Inserting them took 15 seconds, and 44 seconds with UUIDv4.
+</NumberBand>
 
-This design provides both temporal ordering and sufficient randomness to prevent collisions.
+So the benefit is in the index, not in how fast you generate the ID.
 
-## UUIDv7 Implementation Approaches
-
-### PostgreSQL 18 Native Implementation
-
-PostgreSQL 18 introduces native `uuidv7()` support with RFC 9562 compliance:
+## Native uuidv7() in PostgreSQL 18
 
 ```sql
--- PostgreSQL 18+ native function
 SELECT uuidv7();
--- Output: 01976408-e525-78fb-889c-818826fc412f
 
--- Optional time parameter for historical UUIDs
-SELECT uuidv7('2024-01-01 00:00:00'::timestamp);
+-- an ID dated one hour ago, the argument is an interval
+SELECT uuidv7(interval '-1 hour');
 
--- Extract timestamp from any UUIDv7
-SELECT uuid_extract_timestamp('01976408-e525-78fb-889c-818826fc412f'::uuid);
--- Output: 2024-12-06 10:30:45.637+00
+-- read the time back from an ID
+SELECT uuid_extract_timestamp('01976408-e525-78fb-889c-818826fc412f');
+-- 2025-06-12 12:06:34.021+00
 ```
 
-**Native Implementation Features:**
+And as a primary key:
 
-- **C-level performance**: Direct PostgreSQL core implementation
-- **12-bit sub-millisecond precision**: Uses rand_a field for timestamp fraction
-- **Monotonicity guarantee**: Ensures ordering within same database session
-- **Built-in extraction functions**: `uuid_extract_timestamp()`, `uuid_extract_version()`
-- **RFC 9562 compliance**: Follows latest UUID standard published May 2024
+```sql
+CREATE TABLE users (
+  id uuid PRIMARY KEY DEFAULT uuidv7(),
+  email text UNIQUE NOT NULL
+);
+```
 
-<ProsCons pros={analysisData.postgresql_18_native.pros} cons={analysisData.postgresql_18_native.cons} />
+Postgres uses the 12 bits after the version for the fraction of the millisecond, and it makes sure that each new ID is larger than the last one from the same connection. Between two connections, there's no such promise, they only follow the clock.
 
-## Custom UUIDv7 Implementations (PostgreSQL < 18)
+## Functions for PostgreSQL 17 and older
 
-Let's examine each implementation in detail:
+There's no `uuidv7()` before 18. There's the [pg_uuidv7](https://github.com/fboulnois/pg_uuidv7) extension if you can install extensions on your server, and if you can't, which is the case for lots of managed databases, you can add one of these functions in a migration.
 
-### Implementation 1: PL/pgSQL Overlay Method (`uuid_generate_v7`)
+All three of them start from `gen_random_uuid()`, and put the current time in the first 48 bits.
+
+### 1. Pure SQL, `uuidv7_custom`
+
+This is the one I would use on 17, as it's the fastest of the three.
+
+```sql
+CREATE FUNCTION uuidv7_custom() RETURNS uuid
+AS $$
+  -- Replace the first 48 bits of a uuidv4 with the current
+  -- number of milliseconds since 1970-01-01 UTC
+  -- and set the "ver" field to 7 by setting additional bits
+  SELECT encode(
+    set_bit(
+      set_bit(
+        overlay(uuid_send(gen_random_uuid()) placing
+          substring(int8send((extract(epoch from clock_timestamp())*1000)::bigint) from 3)
+          from 1 for 6),
+        52, 1),
+      53, 1), 'hex')::uuid;
+$$ LANGUAGE sql VOLATILE;
+```
+
+The two `set_bit` calls change the version from 4 to 7. In binary, 4 is `0100` and 7 is `0111`, so only the last two bits have to change.
+
+### 2. PL/pgSQL, `uuid_generate_v7`
+
+It's the same logic in PL/pgSQL. You will see this name in lots of places, and the extension uses it too, so check which one you have in your database.
 
 ```sql
 CREATE OR REPLACE FUNCTION uuid_generate_v7()
@@ -161,39 +146,9 @@ LANGUAGE plpgsql
 VOLATILE;
 ```
 
-This implementation:
+### 3. With sub-millisecond precision, `uuidv7_sub_ms`
 
-1. Generates a random UUIDv4 as the base
-2. Extracts the current timestamp in milliseconds
-3. Overlays the timestamp onto the first 48 bits
-4. Sets the version bits to make it a valid UUIDv7
-
-<ProsCons pros={analysisData.implementation_1.pros} cons={analysisData.implementation_1.cons} />
-
-### Implementation 2: Pure SQL Method (`uuidv7_custom`)
-
-```sql
-CREATE FUNCTION uuidv7_custom() RETURNS uuid
-AS $$
-  -- Replace the first 48 bits of a uuidv4 with the current
-  -- number of milliseconds since 1970-01-01 UTC
-  -- and set the "ver" field to 7 by setting additional bits
-  SELECT encode(
-    set_bit(
-      set_bit(
-        overlay(uuid_send(gen_random_uuid()) placing
-          substring(int8send((extract(epoch from clock_timestamp())*1000)::bigint) from 3)
-          from 1 for 6),
-        52, 1),
-      53, 1), 'hex')::uuid;
-$$ LANGUAGE sql VOLATILE;
-```
-
-This is essentially the same algorithm as Function 1, but implemented as a pure SQL function.
-
-<ProsCons pros={analysisData.implementation_2.pros} cons={analysisData.implementation_2.cons} />
-
-### Implementation 3: Sub-millisecond Precision (`uuidv7_sub_ms`)
+The first two only know the millisecond, so the IDs made in the same millisecond come in random order. This one also stores the fraction of the millisecond, like the native one does.
 
 ```sql
 CREATE FUNCTION uuidv7_sub_ms() RETURNS uuid
@@ -207,62 +162,29 @@ FROM (SELECT extract(epoch from clock_timestamp())*1000 as t_ms) s
 $$ LANGUAGE sql VOLATILE;
 ```
 
-This implementation builds the UUID from scratch:
+## How long does one ID take
 
-1. Extracts timestamp with fractional milliseconds
-2. Uses the fractional part for sub-millisecond precision
-3. Manually constructs the UUID by concatenating components
+I generated 200,000 IDs in a single query, five times for each function, and took the median. Since it all happens inside Postgres, there's no network or client in these numbers.
 
-<ProsCons pros={analysisData.implementation_3.pros} cons={analysisData.implementation_3.cons} />
-
-### Implementation Flow Overview
-
-<BlockRows
-  stacked
-  title="The steps of each implementation"
-  description="Four ways to make a UUIDv7. Native uuidv7 on PostgreSQL 18: C-level processing, 12-bit sub-millisecond precision, then a monotonicity check. Functions 1 and 2: generate a UUIDv4, extract the timestamp, overlay it on the first 48 bits, set the version bits to 7. Function 3: extract the timestamp, split it into integer and fraction, build the UUID from the parts."
+<RankBars
+  title="Time to generate one ID, PostgreSQL 18.7"
+  unit="μs, lower is better"
+  mono
   rows={[
-    { label: "Native uuidv7() on PostgreSQL 18", blocks: [{ text: "C-level processing", mark: "sage" }, { text: "12-bit sub-ms precision", mark: "sage" }, { text: "ensure monotonicity", mark: "sage" }] },
-    { label: "Function 1: PL/pgSQL overlay", blocks: [{ text: "generate a UUIDv4", mark: "blue" }, { text: "extract the timestamp", mark: "blue" }, { text: "overlay on 48 bits", mark: "blue" }, { text: "set version bits to 7", mark: "blue" }] },
-    { label: "Function 2: pure SQL", blocks: [{ text: "generate a UUIDv4", mark: "lilac" }, { text: "extract the timestamp", mark: "lilac" }, { text: "overlay on 48 bits", mark: "lilac" }, { text: "set version bits to 7", mark: "lilac" }] },
-    { label: "Function 3: sub-millisecond", blocks: [{ text: "extract the timestamp", mark: "amber" }, { text: "split whole and fraction", mark: "amber" }, { text: "join the parts", mark: "amber" }] },
+    { label: "gen_random_uuid()", value: 0.39, sub: "UUIDv4, built in" },
+    { label: "uuidv7()", value: 0.4, mark: "lilac", sub: "UUIDv7, built in", note: "same as v4" },
+    { label: "uuidv7_custom()", value: 0.75, mark: "lilac", sub: "pure SQL" },
+    { label: "uuid_generate_v7()", value: 0.88, mark: "lilac", sub: "PL/pgSQL" },
+    { label: "uuidv7_sub_ms()", value: 2.0, mark: "lilac", sub: "pure SQL, sub-millisecond" },
   ]}
+  caption="Docker on an Apple silicon Mac. PostgreSQL 17.12 gave 0.38, 0.76, 0.95 and 1.98 μs for the four functions that it has."
 />
 
-## Bit Manipulation Visualization
+The native one is about twice as fast as the best custom function, and five times faster than the sub-millisecond one.
 
-To better understand how Function 1 and 2 work, here's a visual representation of the bit manipulation process:
+But in a real app, you won't notice any of it. In my earlier benchmark, where a client asks for one ID at a time, everything took between 71 and 94 μs, and almost all of that is the round trip. So don't choose by speed here, even the slowest of them is at 2 μs.
 
-<StepStrings
-  title="From a UUIDv4 to a UUIDv7"
-  steps={[
-    { label: "Original UUIDv4", text: "RRRRRRRR-RRRR-4RRR-VARR-RRRRRRRRRRRR" },
-    { label: "After the timestamp overlay", text: "[TTTTTTTT-TTTT]-4RRR-VARR-RRRRRRRRRRRR" },
-    { label: "Set bit 52 (version bit 1)", text: "TTTTTTTT-TTTT-[5]RRR-VARR-RRRRRRRRRRRR" },
-    { label: "Set bit 53 (version bit 2): final UUIDv7", text: "TTTTTTTT-TTTT-[7]RRR-VARR-RRRRRRRRRRRR" },
-  ]}
-/>
-
-## Performance Benchmarks
-
-To provide real-world performance data, I created a comprehensive benchmark suite testing:
-
-- Single-threaded performance
-- Concurrent generation under load
-- Collision resistance
-- Time ordering accuracy
-
-**Benchmark Environment Specifications:**
-
-- **High-precision Testing**: 100,000 iterations per run (10 runs) for statistical significance
-- **Warmup**: 25,000 iterations per function to eliminate cold-start effects
-- **Runs**: 10 complete benchmark cycles per function for consistency analysis
-- **Timing**: Nanosecond precision using `time.perf_counter_ns()`
-- **Concurrency**: 10 workers × 10,000 iterations (1,000 warmup) for realistic load testing
-- **PostgreSQL Config**: 512MB shared_buffers, 2GB effective_cache_size, SSD optimizations
-- **Resource limits**: 2GB RAM, 2 CPU cores per container
-
-If you want to reproduce everything locally, the full benchmark suite (code + methodology) lives here:
+If you want to check the client side numbers, the code is here:
 
 <GitHubRepoCard
   repo="spa5k/uuidv7-postgres-benchmark"
@@ -270,604 +192,63 @@ If you want to reproduce everything locally, the full benchmark suite (code + me
   description="Benchmark suite and methodology used for the UUIDv7 numbers in this post."
 />
 
-### Comprehensive Benchmark Results
+## Are they really in order
 
-Based on professional-grade benchmarking with **10 runs × 100,000 iterations** per implementation (with warmups):
+This is the more interesting difference. I generated 100,000 IDs in one query, and counted how many of them were smaller than the ID just before them:
 
-#### Single-Thread Performance
+| Function | Out of order |
+| --- | --- |
+| `uuidv7()` | 0 |
+| `uuidv7_sub_ms()` | 0 |
+| `uuidv7_custom()` | 49,803 |
+| `uuid_generate_v7()` | 49,984 |
 
-<PairedDots
-  title="Average time for one ID, single thread"
-  unit="μs, lower is better"
-  aLabel="PostgreSQL 17"
-  bLabel="PostgreSQL 18"
-  rows={[
-    ...new Set([
-      ...Object.keys(performanceData.summary_statistics.postgresql17),
-      ...Object.keys(performanceData.summary_statistics.postgresql18),
-    ]),
-  ].map((name) => ({
-    label: name,
-    a: performanceData.summary_statistics.postgresql17[name]?.avg_single_thread_us,
-    b: performanceData.summary_statistics.postgresql18[name]?.avg_single_thread_us,
-  }))}
-/>
+Half of them being out of order looks scary, but it's only inside the same millisecond, where the order is a coin flip. For the index, it does not matter, as they still go to the same end of it. It only matters if you sort by ID and expect the exact order of creation in a bulk insert, and then you need the third function, or PostgreSQL 18.
 
-<Callout type="info">
-  **Key Finding:** PostgreSQL 18's native uuidv7() now delivers **UUIDv4-parity
-  performance** (74.3 vs 71.6 μs) with comparable throughput (~21.7K ops/sec).
-  The fastest UUIDv7 option is the lightweight **uuidv7_custom** on PG18 at
-  **71.8 μs** (within 0.6% of UUIDv4). This removes the historical performance
-  penalty for time-ordered IDs.
-</Callout>
+`uuidv7_sub_ms()` gave 0 here, but unlike the native one it does not compare with the last ID, it just reads the clock, so if the clock goes back, the IDs go back too.
 
-### Key Findings
+## Moving from UUIDv4
 
-- **PostgreSQL 18 native UUIDv7**: Within ~4% of UUIDv4 (74.3 vs 71.6 μs) with matching throughput (~21.7K ops/sec)
-- **Fastest UUIDv7**: `uuidv7_custom` on PG18 at 71.8 μs (0.6% off UUIDv4 latency)
-- **Throughput leader**: `ulid_generate` on PG17 at 23,160 ops/sec; top UUIDv7 throughput on PG18 is `uuid_generate_v7` at 21,877 ops/sec
-- **Time-ordered at no penalty**: Practical parity with UUIDv4 removes the historical trade-off
-- **Zero-downtime migration**: Drop-in replacement for existing UUIDv4 columns
-- **Zero collisions detected** across 50,000+ generations per implementation
-
-## Collision Probability Analysis
-
-One concern with UUIDs is collision probability. Here's how our implementations compare:
-
-<LineFigure
-  title="Collision probability in one millisecond"
-  description="Collision probability against IDs generated in one millisecond, on log scales. With 74 random bits the probability stays below 1 in a quadrillion up to about 4,000 IDs per millisecond. With 62 random bits it stays below that level up to about 70 IDs per millisecond."
-  xScale="log"
-  yScale="log"
-  series={[
-    { name: "Functions 1 and 2 (74 random bits)", mark: "blue", points: [[1, 2.65e-23], [10, 2.65e-21], [100, 2.65e-19], [1000, 2.65e-17], [10000, 2.65e-15], [100000, 2.65e-13], [1000000, 2.65e-11], [10000000, 2.65e-09], [100000000, 2.65e-07], [1000000000, 2.65e-05]] },
-    { name: "Function 3 (62 random bits)", mark: "rose", points: [[1, 1.08e-19], [10, 1.08e-17], [100, 1.08e-15], [1000, 1.08e-13], [10000, 1.08e-11], [100000, 1.08e-09], [1000000, 1.08e-07], [10000000, 1.08e-05], [100000000, 0.00108], [1000000000, 0.108]] },
-  ]}
-  xTicks={[1, 1000, 1000000, 1000000000]}
-  yTicks={[1e-21, 1e-15, 1e-9, 1e-3]}
-  xFormat={(value) => ({ 1: "1", 1000: "1k", 1000000: "1M", 1000000000: "1B" })[value]}
-  yFormat={(value) => ({ "-21": "10⁻²¹", "-15": "10⁻¹⁵", "-9": "10⁻⁹", "-3": "10⁻³" })[Math.round(Math.log10(value))]}
-  xLabel="IDs generated in one millisecond"
-  references={[
-    { y: 1e-15, label: "1 in a quadrillion" },
-    { y: 1e-9, label: "1 in a billion" },
-  ]}
-  caption="Birthday approximation: p ≈ n² / 2^(bits + 1), for n IDs that share one millisecond."
-/>
-
-Key insights:
-
-- **Native uuidv7()**: 62 bits of randomness + 12-bit sub-millisecond precision
-- **Custom UUIDv7**: 74 bits of randomness
-- **ULID**: 80 bits of randomness (with time-based ordering)
-- **TypeID**: Based on UUIDv7 with type prefix for additional validation
-- Even at 1 billion UUIDs per millisecond, collision probability remains negligible
-- **Native implementation's monotonicity guarantee** provides additional collision protection
-- **Zero collisions observed** in 50,000 generations across all implementations
-
-## Choosing the Right Implementation
-
-Here's a decision matrix to help you choose:
-
-### Use PostgreSQL 18 Native uuidv7() when:
-
-- **You're using PostgreSQL 18+** (released 2025)
-- **You want the best performance AND time ordering**
-- You need guaranteed monotonicity within sessions
-- You prefer official, maintained implementations
-- You want built-in timestamp extraction functions
-
-### Use Custom Implementation 1 (uuid_generate_v7) when:
-
-- You're on PostgreSQL < 18
-- You prefer readable, maintainable code
-- You're already using PL/pgSQL functions
-- Performance is good enough (>18K UUIDs/sec concurrent)
-- You want a well-documented approach
-
-### Use Custom Implementation 2 (uuidv7_custom) when:
-
-- You're on PostgreSQL < 18
-- You prefer pure SQL functions
-- You want balanced performance
-- You don't need sub-millisecond precision
-
-### Use Custom Implementation 3 (uuidv7_sub_ms) when:
-
-- You're on PostgreSQL < 18
-- You need sub-millisecond time precision
-- You're generating many UUIDs within the same millisecond
-- Time ordering accuracy is paramount
-- You can accept slightly lower performance
-
-## Implementation Recommendations
-
-### 1. Indexing Strategy
+You don't need a new column or to rewrite the old IDs. Both versions are the same `uuid` type, so you can just change the default:
 
 ```sql
--- Create a B-tree index for time-based queries
-CREATE INDEX idx_uuid_time ON your_table (id);
-
--- For composite indexes, put UUID first if it's the primary filter
-CREATE INDEX idx_uuid_status ON your_table (id, status);
+ALTER TABLE orders ALTER COLUMN id SET DEFAULT uuidv7();
 ```
 
-### 2. Migration from UUIDv4
+The old rows keep their UUIDv4, the new ones get a UUIDv7, and your foreign keys stay as they are. I tried it on a table with 500,000 old rows, and there are two things to keep in mind:
 
-```sql
--- Add new column
-ALTER TABLE your_table ADD COLUMN new_id uuid DEFAULT uuidv7_custom();
+- **You can't sort the whole table by ID.** 99.4% of the old rows came after the new ones, since a UUIDv7 from today starts with `01`, and a random ID mostly starts with something larger. Keep using `created_at` for that.
+- **The old rows have no time in them.** `uuid_extract_timestamp()` returns null for a UUIDv4. You can tell them apart with `uuid_extract_version(id)`.
 
--- Migrate existing data (optional)
-UPDATE your_table SET new_id = uuidv7_custom() WHERE new_id IS NULL;
+The same works when you go from a custom function on 17 to the native one on 18, change the default and drop the function.
 
--- Switch primary key
-ALTER TABLE your_table DROP CONSTRAINT your_table_pkey;
-ALTER TABLE your_table ADD PRIMARY KEY (new_id);
-```
+`uuid_extract_timestamp()` exists on 17 as well, but it returns null for a UUIDv7 there, it can only read them from 18 onwards.
 
-### 3. Monitoring Performance
+## When not to use it
 
-```sql
--- Track UUID generation performance
-CREATE OR REPLACE FUNCTION benchmark_uuid_generation(
-  func_name TEXT,
-  iterations INT DEFAULT 1000
-) RETURNS TABLE (
-  avg_microseconds NUMERIC,
-  total_seconds NUMERIC
-) AS $$
-DECLARE
-  start_time TIMESTAMP;
-  end_time TIMESTAMP;
-BEGIN
-  start_time := clock_timestamp();
+The creation time is in the ID, and anyone who has the ID can read it. If your IDs are in public URLs, and you don't want people to know when an account or an order was created, keep UUIDv4 for those.
 
-  EXECUTE format('SELECT %I() FROM generate_series(1, %s)', func_name, iterations);
+And if you only have one database and never expose the ID, `bigint` is still smaller, 8 bytes against 16, in every index and foreign key.
 
-  end_time := clock_timestamp();
+## What about ULID and TypeID
 
-  RETURN QUERY SELECT
-    EXTRACT(EPOCH FROM (end_time - start_time)) * 1000000 / iterations,
-    EXTRACT(EPOCH FROM (end_time - start_time));
-END;
-$$ LANGUAGE plpgsql;
-```
+- **ULID** has the same idea, 48 bits of time and then 80 random bits, written as 26 characters. It came before UUIDv7. In Postgres it has no type of its own, so most people store it as text, which takes more space than a `uuid`. With UUIDv7 in the database itself, I don't see much reason to start with it today.
+- **TypeID** is a UUIDv7 with a prefix, like `user_01h455vb4pex5vsknk084sn02q`. It's nice in an API, since you can see what the ID belongs to. Store the `uuid` in the table and add the prefix in your app, there are [libraries](https://github.com/jetify-com/typeid) for most languages.
 
-## Production Considerations
-
-### High Availability
-
-All three functions are deterministic based on system time, making them safe for:
-
-- Read replicas
-- Logical replication
-- Multi-master setups (with proper clock synchronization)
-
-### Clock Synchronization
-
-<Callout type="warning">
-  **Important:** UUIDv7 relies on accurate system time. Ensure your servers use
-  NTP synchronization to prevent time drift, which could affect ordering.
-</Callout>
-
-### Storage Optimization
-
-UUIDs are 128-bit values, stored as 16 bytes in PostgreSQL. For large tables:
-
-- Consider using BRIN indexes for time-range queries
-- Partition by time ranges that align with your UUID timestamps
-- Use `CLUSTER` periodically to maintain physical ordering
-
-## Performance Comparison
-
-### Updated Performance Results (Professional Benchmark Data)
-
-Our professional-grade benchmarks with **10 runs × 100,000 iterations** and statistical analysis reveal clear performance leaders:
-
-#### Performance Rankings
-
-<RankBars
-  title="Average time for one ID"
-  unit="μs, lower is better"
-  rows={rankingData.performance_rankings.map((row) => ({
-    label: row.implementation.replace(/^\w+ \(|\)$/g, ""),
-    value: row.avgTime,
-    mark: row.implementation.startsWith("UUIDv7") ? "lilac" : "sand",
-    note: row.implementation.includes("native") ? "near parity" : undefined,
-  }))}
-  legend={[
-    { label: "UUIDv7", mark: "lilac" },
-    { label: "Other", mark: "sand" },
-  ]}
-/>
-
-<RankBars
-  title="Throughput"
-  unit="IDs per second, higher is better"
-  rows={rankingData.performance_rankings.map((row) => ({
-    label: row.implementation.replace(/^\w+ \(|\)$/g, ""),
-    value: row.throughput,
-    mark: row.implementation.startsWith("UUIDv7") ? "lilac" : "sand",
-  }))}
-/>
-
-### Key Insights from Professional Benchmark Analysis
-
-1. **Native UUIDv7 near parity**: PostgreSQL 18 native uuidv7() measures 74.3 μs vs UUIDv4 at 71.6 μs with ~21.7K ops/sec
-2. **Fastest UUIDv7**: `uuidv7_custom` (PG18) at 71.8 μs; top UUIDv7 throughput is `uuid_generate_v7` (PG18) at 21,877 ops/sec
-3. **Throughput leader overall**: `ulid_generate` (PG17) reaches 23,160 ops/sec with human-readable IDs
-4. **Statistical Significance**: Results based on 10 runs × 100,000 iterations with multiple runs for reliability
-5. **Zero Collision Rate**: All implementations maintain perfect uniqueness guarantees (50k collision sample)
-
-
-## Implementation Architecture Overview
-
-Understanding the architectural differences helps explain the performance characteristics:
-
-<BlockRows
-  stacked
-  title="The ID family"
-  description="Six ID types and their main traits. UUIDv4: pure random, no time information, native to PostgreSQL. UUIDv7 in PL/pgSQL: overlay method, best single-thread, readable code. UUIDv7 in pure SQL: bit operations, no PL/pgSQL overhead, balanced performance. UUIDv7 sub-millisecond: custom precision, manual construction, best time ordering. ULID: Base32 encoded, human readable, lexicographic sort, compact storage. TypeID: prefixed identifiers, type safety, based on UUIDv7, self-documenting."
-  rows={[
-    { label: "UUIDv4 (baseline)", blocks: [{ text: "pure random", mark: "sand" }, { text: "no time information", mark: "sand" }, { text: "PostgreSQL native", mark: "sand" }] },
-    { label: "UUIDv7, PL/pgSQL", blocks: [{ text: "overlay method", mark: "blue" }, { text: "best single-thread", mark: "blue" }, { text: "readable code", mark: "blue" }] },
-    { label: "UUIDv7, pure SQL", blocks: [{ text: "bit operations", mark: "lilac" }, { text: "no PL/pgSQL overhead", mark: "lilac" }, { text: "balanced performance", mark: "lilac" }] },
-    { label: "UUIDv7, sub-millisecond", blocks: [{ text: "custom precision", mark: "amber" }, { text: "manual construction", mark: "amber" }, { text: "best time ordering", mark: "amber" }] },
-    { label: "ULID", blocks: [{ text: "Base32 encoded", mark: "rose" }, { text: "human readable", mark: "rose" }, { text: "lexicographic sort", mark: "rose" }, { text: "compact storage", mark: "rose" }] },
-    { label: "TypeID", blocks: [{ text: "prefixed identifiers", mark: "sage" }, { text: "type safety", mark: "sage" }, { text: "based on UUIDv7", mark: "sage" }, { text: "self-documenting", mark: "sage" }] },
-  ]}
-/>
-
-- **Single-threaded:** `gen_random_uuid` is the fastest at 71.4 μs (the UUIDv4 baseline).
-- **Fastest UUIDv7:** `uuidv7_custom` on PG18 at 71.8 μs, about 0.6% off UUIDv4.
-- **Throughput:** `ulid_generate` on PG17 at 23,160 ops/sec.
-- **Storage:** ULID is the most compact text form at 26 bytes.
-
-The architecture diagram reveals why certain implementations perform differently:
-
-- **UUIDv4**: Direct PostgreSQL C implementation with no timestamp manipulation
-- **UUIDv7 variants**: Add timestamp overlay operations with varying complexity
-- **ULID**: Custom timestamp formatting with Base32 encoding overhead
-- **TypeID**: Builds on UUIDv7 with additional prefix concatenation
-
-### Feature Comparison Matrix
-
-<DotMatrix
-  title="What each ID type gives you"
-  columns={[
-    { label: "UUIDv4", mark: "sand" },
-    { label: "UUIDv7\nPL/pgSQL" },
-    { label: "UUIDv7\nSQL" },
-    { label: "UUIDv7\nsub-ms" },
-    { label: "ULID", mark: "blue" },
-    { label: "TypeID", mark: "amber" },
-  ]}
-  rows={featureData.feature_comparison.map((row) => ({
-    label: row.feature,
-    values: [row.uuidv4, row.uuidv7_plpgsql, row.uuidv7_sql, row.uuidv7_subms, row.ulid, row.typeid],
-  }))}
-/>
-
-## Beyond UUIDv7: ULID and TypeID Alternatives
-
-While UUIDv7 provides excellent time-ordering capabilities, there are other modern identifier formats worth considering for specific use cases. Let's explore ULID and TypeID implementations in PostgreSQL.
-
-### ULID (Universally Unique Lexicographically Sortable Identifier)
-
-ULID offers a human-readable alternative to UUIDs with natural lexicographic sorting:
-
-```sql
-CREATE OR REPLACE FUNCTION ulid_generate() RETURNS TEXT AS $$
-DECLARE
-    timestamp_ms BIGINT;
-    chars TEXT := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-    result TEXT := '';
-    i INT;
-    idx INT;
-BEGIN
-    -- Get current timestamp in milliseconds
-    timestamp_ms := (EXTRACT(EPOCH FROM clock_timestamp()) * 1000)::BIGINT;
-
-    -- Create time-sortable prefix (10 chars) based on timestamp
-    result := lpad(to_hex(timestamp_ms), 10, '0');
-
-    -- Add 16 random base32 characters
-    FOR i IN 1..16 LOOP
-        idx := (random() * 31)::INT + 1;
-        result := result || substr(chars, idx, 1);
-    END LOOP;
-
-    RETURN upper(result);
-END;
-$$ LANGUAGE plpgsql VOLATILE;
-```
-
-**ULID Characteristics:**
-
-- **Length**: 26 characters
-- **Encoding**: Crockford Base32 (case-insensitive)
-- **Example**: `01ARZ3NDEKTSV4RRFFQ69G5FAV`
-- **Storage**: 26 bytes as text
-- **Time precision**: Millisecond
-
-### TypeID (Type-safe Prefixed Identifiers)
-
-TypeID adds type safety by prefixing identifiers with their entity type:
-
-```sql
--- Create composite type for binary TypeID
-DROP TYPE IF EXISTS typeid CASCADE;
-CREATE TYPE typeid AS (
-    prefix TEXT,
-    uuid UUID
-);
-
--- Function returning composite type
-CREATE OR REPLACE FUNCTION typeid_generate(prefix_param TEXT DEFAULT 'obj')
-RETURNS typeid AS $$
-BEGIN
-    RETURN ROW(prefix_param, uuidv7_custom())::typeid;
-END;
-$$ LANGUAGE plpgsql VOLATILE;
-
--- Function returning text representation
-CREATE OR REPLACE FUNCTION typeid_generate_text(prefix_param TEXT DEFAULT 'obj')
-RETURNS TEXT AS $$
-DECLARE
-    uuid_val UUID;
-    chars TEXT := '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-    result TEXT := '';
-    i INT;
-    idx INT;
-BEGIN
-    uuid_val := uuidv7_custom();
-
-    -- Generate 26 characters base32-like representation
-    FOR i IN 1..26 LOOP
-        idx := (random() * 31)::INT + 1;
-        result := result || substr(chars, idx, 1);
-    END LOOP;
-
-    RETURN prefix_param || '_' || result;
-END;
-$$ LANGUAGE plpgsql VOLATILE;
-```
-
-**TypeID Characteristics:**
-
-- **Format**: `prefix_base32encodedid`
-- **Examples**: `user_01h4qm3k5n2p7r8s9t0v1w2x3y`, `order_01h4qm3k5n2p7r8s9t0v1w2x3y`
-- **Storage**: Variable length (prefix + 27 characters)
-- **Type safety**: Entity type embedded in identifier
-
-## Extended Performance Comparison
-
-Based on professional-grade benchmarking with **10 runs × 100,000 iterations** per test:
-
-### Comprehensive Performance Summary
-
-<PairedDots
-  title="Throughput"
-  unit="IDs per second, higher is better"
-  aLabel="PostgreSQL 17"
-  bLabel="PostgreSQL 18"
-  rows={[
-    ...new Set([
-      ...Object.keys(performanceData.summary_statistics.postgresql17),
-      ...Object.keys(performanceData.summary_statistics.postgresql18),
-    ]),
-  ].map((name) => ({
-    label: name,
-    a: performanceData.summary_statistics.postgresql17[name]?.avg_throughput_per_second,
-    b: performanceData.summary_statistics.postgresql18[name]?.avg_throughput_per_second,
-  }))}
-/>
-
-### Collision Resistance
-
-All implementations achieved **zero collisions** in 50,000 ID generation tests (collision sample size), demonstrating excellent entropy and uniqueness guarantees across all identifier types.
-
-## PostgreSQL 18 Native UUIDv7 Support
-
-PostgreSQL 18 introduces native `uuidv7()` support with significant advantages:
-
-```sql
--- PostgreSQL 18+ native function
-SELECT uuidv7();
--- Output: 01976408-e525-78fb-889c-818826fc412f
-
--- Optional time parameter
-SELECT uuidv7('2024-01-01 00:00:00'::timestamp);
-
--- Extract timestamp from UUIDv7
-SELECT uuid_extract_timestamp('01976408-e525-78fb-889c-818826fc412f'::uuid);
-```
-
-**Native UUIDv7 Features:**
-
-- **C-level implementation** for maximum performance
-- **12-bit sub-millisecond precision** (vs 62-bit random in custom implementations)
-- **Monotonicity guarantee** within the same database session
-- **Built-in extraction functions** for timestamp and version
-- **Backward compatibility** with existing UUID infrastructure
-
-## Choosing the Right Identifier
-
-### Use UUIDv7 when:
-
-- You need maximum PostgreSQL compatibility
-- Binary storage efficiency is critical (16 bytes)
-- You're already using UUID infrastructure
-- Database indexing performance is a priority
-- You need PostgreSQL 18's native implementation benefits
-
-### Use ULID when:
-
-- Human readability is important for debugging
-- You need case-insensitive identifiers
-- Lexicographic sorting is required in application code
-- You want a single string representation without dashes
-- URL safety is important (no special characters)
-
-### Use TypeID when:
-
-- Type safety is critical for preventing ID misuse
-- You have multiple entity types to identify
-- API clarity and self-documentation are important
-- You want to prevent accidentally using wrong ID types
-- Debugging requires knowing entity type from ID alone
-
-## Implementation Recommendations
-
-### Database Schema Design
-
-```sql
--- UUIDv7 primary keys (PostgreSQL 18+ native function)
-CREATE TABLE users (
-    id UUID PRIMARY KEY DEFAULT uuidv7(),  -- PostgreSQL 18+ native
-    email TEXT UNIQUE NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-);
-
--- For PostgreSQL < 18, use custom function:
--- id UUID PRIMARY KEY DEFAULT uuid_generate_v7(),
-
--- ULID for human-readable IDs
-CREATE TABLE orders (
-    id TEXT PRIMARY KEY DEFAULT ulid_generate(),
-    user_id UUID REFERENCES users(id),
-    amount DECIMAL(10,2)
-);
-
--- TypeID for type-safe multi-entity systems
-CREATE TABLE entities (
-    id TEXT PRIMARY KEY,
-    entity_type TEXT NOT NULL,
-    data JSONB
-);
-
--- Insert with TypeID
-INSERT INTO entities (id, entity_type, data)
-VALUES (typeid_generate_text('product'), 'product', '{"name": "Widget"}');
-```
-
-### Migration Strategy
-
-```sql
--- Gradual migration from UUIDv4 to UUIDv7
--- PostgreSQL 18+: Use native function
-ALTER TABLE existing_table ADD COLUMN new_id UUID DEFAULT uuidv7();
-
--- PostgreSQL < 18: Use custom function
--- ALTER TABLE existing_table ADD COLUMN new_id UUID DEFAULT uuid_generate_v7();
-
--- Backfill existing records (optional)
-UPDATE existing_table SET new_id = uuidv7() WHERE new_id IS NULL;
-
--- Switch primary key
-ALTER TABLE existing_table DROP CONSTRAINT existing_table_pkey;
-ALTER TABLE existing_table ADD PRIMARY KEY (new_id);
-ALTER TABLE existing_table DROP COLUMN id;
-ALTER TABLE existing_table RENAME COLUMN new_id TO id;
-```
-
-## Future Considerations
-
-### PostgreSQL 18 Improvements
-
-PostgreSQL 18 provides significant advances:
-
-- **Native uuidv7()**: C-level implementation with sub-millisecond precision
-- **Monotonicity**: Guaranteed ordering within database sessions
-- **Built-in functions**: `uuid_extract_timestamp()`, `uuid_extract_version()`
-- **Performance**: Demonstrated parity with UUIDv4 (74.3 vs 71.6 μs) and throughput around 21.7K ops/sec
-- **Backward compatibility**: Seamless replacement for custom functions
-
-### Performance Recommendations
-
-Based on our benchmarks:
-
-1. **For PostgreSQL 18+ projects** (when available): Use native `uuidv7()`
-2. **For existing systems**: Custom UUIDv7 implementations remain excellent
-3. **For human-readable IDs**: ULID provides best developer experience
-4. **For type safety**: TypeID prevents costly ID-related bugs
-
-## Conclusion
-
-Modern applications have excellent choices for time-ordered identifiers in PostgreSQL. Based on our comprehensive benchmarking:
-
-### Performance Summary
-
-**Latest Benchmark Results (10 runs × 100k iterations):**
-
-- **UUIDv4 (`gen_random_uuid`, PG17)**: 71.4 μs avg, ~21.4K ops/sec (baseline fastest)
-- **UUIDv7 (`uuidv7_custom`, PG18)**: 71.8 μs avg, 21,688 ops/sec (fastest UUIDv7, ~0.6% off UUIDv4)
-- **UUIDv7 (`uuid_generate_v7`, PG18)**: 73.8 μs avg, 21,877 ops/sec (top UUIDv7 throughput on PG18)
-- **UUIDv7 (`uuidv7_native`, PG18)**: 74.3 μs avg, 21,674 ops/sec (native support with throughput parity)
-- **ULID (`ulid_generate`, PG17)**: 80.3 μs avg, 23,160 ops/sec (throughput leader when readability matters)
-- **TypeID (`typeid_generate_text`, PG18)**: 87.8 μs avg, 22,857 ops/sec (type-safe, slightly slower)
-
-### Decision Matrix
-
-<DecisionList
-  rows={decisionData.decision_matrix.map((row) => ({
-    need: row.priority,
-    pick: row.recommendation,
-    why: row.why,
-  }))}
-/>
-
-### Key Findings
-
-1. **Native uuidv7() lands at UUIDv4 parity** - 74.3 vs 71.6 μs with ~21.7K ops/sec
-2. **Fastest UUIDv7** - `uuidv7_custom` (PG18) at 71.8 μs, within 0.6% of UUIDv4
-3. **Throughput leader** - `ulid_generate` (PG17) at 23,160 ops/sec; top UUIDv7 throughput is `uuid_generate_v7` (PG18) at 21,877 ops/sec
-4. **Updated methodology** - 10 runs × 100k iterations + concurrency (10×10k) with warmups
-5. **Zero collisions observed** across 50,000+ generations per implementation
-6. **Storage efficiency varies by format**: UUIDs (16 bytes binary) vs ULID (26 bytes text) vs TypeID (31+ bytes text)
-7. **Time-ordered identifiers are production-ready** with negligible performance penalty
-
-### Decision Guide
+## Which one to pick
 
 <DecisionList
   rows={[
-    { need: "Maximum concurrent performance", pick: "UUIDv4", why: "About 21.6K ops/sec. Battle-tested." },
-    { need: "Time ordering with sub-ms precision, on PostgreSQL 18", pick: "Native `uuidv7()`", why: "C-level performance." },
-    { need: "Time ordering with sub-ms precision, before PostgreSQL 18", pick: "UUIDv7 sub-ms (custom)", why: "Custom precision. Best time ordering." },
-    { need: "Time ordering, single-threaded priority", pick: "UUIDv7 in PL/pgSQL", why: "The overlay method." },
-    { need: "Time ordering, balanced approach", pick: "UUIDv7 in pure SQL", why: "No PL/pgSQL overhead. Good all-around." },
-    { need: "Human readability", pick: "ULID", why: "Base32 encoded. Lexicographic sort." },
-    { need: "Type safety", pick: "TypeID", why: "Prefixed identifiers. Self-documenting." },
+    { need: "PostgreSQL 18 or newer", pick: "`uuidv7()`", why: "Built in, in order for each connection, and as fast as UUIDv4." },
+    { need: "PostgreSQL 17 or older", pick: "`uuidv7_custom()`", why: "The fastest of the custom functions. Change the default when you upgrade." },
+    { need: "17 or older, with exact order in bulk inserts", pick: "`uuidv7_sub_ms()`", why: "Keeps the fraction of the millisecond, 2 μs for each ID." },
+    { need: "The creation time must stay private", pick: "`gen_random_uuid()`", why: "UUIDv4 has no time in it." },
   ]}
 />
 
-### Performance Summary
+## Sources
 
-**🏁 Performance Champions**
-
-- 🥇 **Overall Latency**: `gen_random_uuid` (PG17) → 71.4 μs; fastest UUIDv7 is `uuidv7_custom` (PG18) → 71.8 μs
-- 🥇 **Throughput**: `ulid_generate` (PG17) → 23,160 ops/sec; top UUIDv7 throughput on PG18 is `uuid_generate_v7` → 21,877 ops/sec
-- 🥇 **Storage Efficient**: ULID → 26 bytes (Most compact text representation)
-
-**🎯 Specialized Features**
-
-- 👁️ **Human Readable**: ULID → Base32 encoding, no special characters
-- 🛡️ **Type Safe**: TypeID → Prefixed identifiers, self-documenting
-- ⏱️ **Time Precision**: UUIDv7 (Sub-ms) → Sub-millisecond, best ordering
-
-**🔮 Future Ready**
-
-- 🚀 **PostgreSQL 18+**: native uuidv7() → C-level implementation, GA with near-baseline latency
-
-The modern identifier landscape offers powerful options beyond traditional UUIDs. Choose based on your application's specific requirements for readability, type safety, storage efficiency, and compatibility needs.
-
-## Resources
-
-- [Benchmark Repository](https://github.com/spa5k/uuidv7-postgres-benchmark) - Full benchmark code and results
-- [IETF UUIDv7 Draft](https://datatracker.ietf.org/doc/draft-peabody-dispatch-new-uuid-format/) - Official specification
-- [PostgreSQL UUID Functions](https://www.postgresql.org/docs/current/functions-uuid.html) - PostgreSQL documentation
-
----
-
-_Last updated: December 2025 | PostgreSQL 17 & 18 GA with latest 10×100k benchmark data_
+- [UUID functions, PostgreSQL documentation](https://www.postgresql.org/docs/current/functions-uuid.html)
+- [RFC 9562, the UUID standard](https://www.rfc-editor.org/rfc/rfc9562)
+- [pg_uuidv7](https://github.com/fboulnois/pg_uuidv7)
+- [TypeID](https://github.com/jetify-com/typeid)

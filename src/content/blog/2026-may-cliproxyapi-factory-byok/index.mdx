@@ -1,8 +1,9 @@
 ---
 title: "Using Factory Droid with Claude Max & OpenAI Codex Subscriptions via CLIProxyAPI"
 seoTitle: "Factory Droid BYOK: Claude Max & Codex via CLIProxyAPI"
-description: "Use Factory Droid BYOK with Claude Max and Codex subscriptions through CLIProxyAPI, a local OAuth-to-API-key proxy: brew install, models, and fixes."
+description: "Set up Factory Droid BYOK with CLIProxyAPI v8: install, login flags, the right baseUrl for Claude and GPT models, and what each 400, 401, 403 and 404 means."
 date: "2026-05-07"
+updated: "2027-01-01"
 slug: "cliproxyapi-factory-droid-byok"
 tags:
   - "ai"
@@ -16,260 +17,152 @@ tags:
   - "local-development"
   - "devops"
 ogImage: "/images/cliproxyapi-factory-byok-og.png"
-faqs:
-  - question: "Can I use Factory Droid with a Claude Max subscription instead of API keys?"
-    answer: "Yes. Claude Max uses OAuth tokens, not API keys. CLIProxyAPI runs a local proxy that accepts API key requests from Factory Droid and converts them to OAuth-authenticated requests to Anthropic's API."
-  - question: "Does CLIProxyAPI work with both Claude and OpenAI Codex at the same time?"
-    answer: "Yes. CLIProxyAPI supports Claude Code OAuth, Codex OAuth, Gemini CLI, and more through the same proxy. It routes requests to the right provider based on the model name."
-  - question: "Why do I get a BYOK Error 404 in Factory Droid?"
-    answer: "The most common causes are: API key not matching your proxy's api-keys list, missing /v1 suffix in baseUrl, using legacy config.json instead of settings.json, or referencing models not available on your proxy."
-  - question: "Which Factory config file should I use for custom models?"
-    answer: "Use ~/.factory/settings.json with camelCase fields (customModels, baseUrl, apiKey). The legacy ~/.factory/config.json with snake_case fields still works but settings.json takes priority and supports environment variable expansion."
-  - question: "What provider should I set for OpenAI models in Factory BYOK?"
-    answer: 'Use "openai" for GPT models and "anthropic" for Claude models. The provider field determines which API format Factory uses—OpenAI Responses API or Anthropic Messages API.'
 ---
 
 import Callout from "@/components/mdx/Callout";
 import { DecisionList } from "@/components/paper/Lists";
 
-## Why You Need This
+Factory Droid lets you bring your own models, but it expects an API key and a URL for them. Claude Max and Codex subscriptions don't give you an API key, they use an OAuth login. [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) sits between the two, it's a small proxy on your machine that takes API key requests from Droid and sends them using your login.
 
-Factory Droid is a fast, agent-native coding tool that embeds AI into your IDE, terminal, CLI, Slack, and project manager. But it expects API keys for Anthropic and OpenAI -- while Claude Max and OpenAI Codex subscriptions use OAuth tokens.
+I have updated this post for CLIProxyAPI v8, tested on v8.2.0, as the login commands, the config layout and the model names have all changed since May. One thing in the older version was also wrong, the `baseUrl` for Claude models should not end with `/v1`. If you are here because of a 404, that's most likely it.
 
-**CLIProxyAPI bridges this gap.** It runs a local proxy that accepts API key requests from Factory Droid and converts them to OAuth-authenticated requests. One proxy handles both Claude and Codex simultaneously.
-
-<Callout type="info">
-  Both Claude and Codex work through the same proxy at the same time. Switch
-  models in Factory with `/model` -- no restart needed.
+<Callout type="warning">
+  Read the terms before you log in. Anthropic says that subscription OAuth is
+  for [Claude Code and its own
+  apps](https://code.claude.com/docs/en/legal-and-compliance), and OpenAI has
+  its own [restrictions](https://openai.com/policies/terms-of-use/) as well.
+  Your account can get suspended for this, so for anything you can't afford to
+  lose, use a normal API key.
 </Callout>
 
-## Install CLIProxyAPI
-
-On macOS, it's a two-liner:
+## Install it and set a key
 
 ```bash
 brew install cliproxyapi
+```
+
+The config is at `$(brew --prefix)/etc/cliproxyapi.conf`, which is `/opt/homebrew/etc/cliproxyapi.conf` on Apple Silicon. Before you start it, change the client keys in there. These are not the keys from Anthropic or OpenAI, it's just a secret of your own between Droid and the proxy:
+
+```yaml
+access:
+  api-keys:
+    - "some-long-random-string"
+```
+
+Earlier, you could leave the default `your-api-key-1` as it is, but v8 refuses to work with it, and every request gets a 403 with `unsafe_example_api_key`. Remove all three of the example keys, then start it:
+
+```bash
 brew services start cliproxyapi
 ```
 
-That spins up a local proxy on `http://localhost:8317` with automatic token rotation and credential pooling.
+It runs on `http://localhost:8317`.
 
-The default config lives at `$(brew --prefix)/etc/cliproxyapi.conf` (typically `/opt/homebrew/etc/cliproxyapi.conf` on Apple Silicon).
-
-## Authenticate with Claude and Codex
-
-Log in to each provider:
+## Log in to Claude and Codex
 
 ```bash
-cliproxyapi login claude
-cliproxyapi login codex
+cliproxyapi --claude-login
+cliproxyapi --codex-login
 ```
 
-Each command opens your browser for OAuth. Tokens are saved to `~/.cli-proxy-api/` and the proxy picks them up automatically.
+Both of them open the browser, and the tokens are saved in `~/.cli-proxy-api/`. You can log in to only one of them as well. If you are on SSH, add `--no-browser` and it prints the URL instead.
 
-## Check Available Models
+Note that these are flags now. The older `cliproxyapi login claude` does not log you in on v8, it tries to start the server instead, so it looks like it's stuck.
 
-Before configuring Factory, see what your proxy actually serves. What you see depends on which providers you've logged into:
+Now check which models you got:
 
 ```bash
-curl -s -H "Authorization: Bearer your-api-key-1" \
-  http://localhost:8317/v1/models | python3 -c \
-  "import sys,json; data=json.load(sys.stdin); \
-   [print(m['id']) for m in sorted(data['data'], key=lambda x: x['id'])]"
+curl -s -H "Authorization: Bearer some-long-random-string" \
+  http://localhost:8317/v1/models | jq -r '.data[].id'
 ```
 
-Only add models that appear in this list to your Factory config.
+If the list is empty, the proxy is running fine but there's no login that it can use. Copy the names from this list for the next step, since it depends on your account.
 
-## Configure Factory Droid
+## Add the models to Droid
 
-Factory reads custom models from `~/.factory/settings.json` under a `customModels` array. Create or edit this file:
-
-<Callout type="info">
-  Use `~/.factory/settings.json` with camelCase fields (`customModels`,
-  `baseUrl`, `apiKey`). The legacy `~/.factory/config.json` with snake_case
-  fields (`custom_models`, `base_url`, `api_key`) still works but takes lower
-  priority and doesn't support environment variable expansion. Remove
-  `config.json` if you have both.
-</Callout>
-
-### Minimal Configuration
+Droid reads them from `customModels` in `~/.factory/settings.json`:
 
 ```json
 {
   "customModels": [
     {
-      "model": "claude-opus-4-7",
-      "displayName": "Claude Opus 4.7",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
+      "model": "claude-opus-5-6",
+      "displayName": "Claude Opus 5.6 (proxy)",
+      "provider": "anthropic",
+      "baseUrl": "http://localhost:8317",
+      "apiKey": "${CLIPROXY_API_KEY}"
     },
     {
-      "model": "gpt-5.5",
-      "displayName": "GPT-5.5",
+      "model": "gpt-5.6-sol",
+      "displayName": "GPT-5.6 Sol (proxy)",
+      "provider": "openai",
       "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "openai"
+      "apiKey": "${CLIPROXY_API_KEY}"
     }
   ]
 }
 ```
 
-The `apiKey` must match one of the keys in your proxy's `api-keys` list in `cliproxyapi.conf`. The default config ships with `your-api-key-1`, `your-api-key-2`, and `your-api-key-3`. You can also use environment variable syntax: `"apiKey": "${PROVIDER_API_KEY}"`.
+Droid reads `${CLIPROXY_API_KEY}` from your environment, so export it in your shell with the key from the proxy's config. Or you can write the key there directly, as it only works on your machine anyway.
 
-### Full Configuration with Latest Models
+Look at the two `baseUrl` values, one has `/v1` and the other does not. To check it, I pointed Droid to a small server that logs the path of each request:
 
-Here's a complete `settings.json` with all current Claude and OpenAI models:
+| `provider` | `baseUrl` | What Droid calls |
+| --- | --- | --- |
+| `anthropic` | `http://localhost:8317` | `/v1/messages` |
+| `anthropic` | `http://localhost:8317/v1` | `/v1/v1/messages`, the proxy returns 404 |
+| `openai` | `http://localhost:8317/v1` | `/v1/responses` |
+| `openai` | `http://localhost:8317` | `/responses`, without the `/v1` |
 
-```json
-{
-  "customModels": [
-    {
-      "model": "claude-opus-4-7",
-      "displayName": "Claude Opus 4.7",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
-    },
-    {
-      "model": "claude-sonnet-4-6",
-      "displayName": "Claude Sonnet 4.6",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
-    },
-    {
-      "model": "claude-opus-4-6",
-      "displayName": "Claude Opus 4.6",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
-    },
-    {
-      "model": "claude-haiku-4-5-20251001",
-      "displayName": "Claude Haiku 4.5",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
-    },
-    {
-      "model": "claude-sonnet-4-5-20250929",
-      "displayName": "Claude Sonnet 4.5",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
-    },
-    {
-      "model": "claude-opus-4-5-20251101",
-      "displayName": "Claude Opus 4.5",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "anthropic"
-    },
-    {
-      "model": "gpt-5.5",
-      "displayName": "GPT-5.5",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "openai"
-    },
-    {
-      "model": "gpt-5.4",
-      "displayName": "GPT-5.4",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "openai"
-    },
-    {
-      "model": "gpt-5.4-mini",
-      "displayName": "GPT-5.4 Mini",
-      "baseUrl": "http://localhost:8317/v1",
-      "apiKey": "your-api-key-1",
-      "provider": "openai"
-    }
-  ]
-}
-```
+So for `anthropic`, Droid adds the `/v1` itself, and for `openai`, it does not.
 
-## Provider Types
-
-The `provider` field determines which API format Factory uses to talk to the proxy:
+The `provider` only decides the API format that Droid speaks, the proxy finds the account from the model name:
 
 <DecisionList
   rows={[
-    { need: "Claude models", pick: "`anthropic`", why: "Anthropic Messages API (`/v1/messages`)" },
-    { need: "GPT models", pick: "`openai`", why: "OpenAI Responses API (`/v1/responses`)" },
-    { need: "OpenRouter, Ollama, vLLM, and others", pick: "`generic-chat-completion-api`", why: "OpenAI Chat Completions (`/v1/chat/completions`)" },
+    { need: "Claude models", pick: "`anthropic`", why: "Anthropic Messages API" },
+    { need: "GPT models", pick: "`openai`", why: "OpenAI Responses API" },
+    { need: "OpenRouter, Ollama, vLLM, and others", pick: "`generic-chat-completion-api`", why: "OpenAI Chat Completions API" },
   ]}
 />
 
-CLIProxyAPI supports all three formats and routes based on the model name regardless of which provider type Factory uses.
+Then run `/model` in Droid, and your models are there under the custom models.
 
-## Using Your Models
+If you have the older `~/.factory/config.json`, Droid copies the models from it into `settings.json` once, and after that it ignores the edits to them, so only edit `settings.json`.
 
-Factory detects `settings.json` changes automatically via file watching. Switch models with:
+## When it does not work
 
-```
-/model
-```
+The status code tells you which part is wrong, so start from there:
 
-Your custom models appear in a separate "Custom models" section. Pick one and start coding.
+- **403, `unsafe_example_api_key`** - One of the `your-api-key-N` examples is still in the config of the proxy.
+- **401, `Invalid API key`** - The proxy does not know the key that Droid sent. Check that the variable is exported in the shell where you start Droid.
+- **404** - The path is wrong, so check the `baseUrl` with the table above.
+- **400, `unknown provider for model`** - The URL and the key are fine, but none of your logins has this model. Compare the name with the output of `/v1/models`, or log in again if the list is empty.
+- **Connection refused** - The proxy is not running, `brew services info cliproxyapi` shows its state.
 
-To verify the proxy is responding correctly:
-
-```bash
-# Claude
-curl -s -H "x-api-key: your-api-key-1" \
-  http://localhost:8317/v1/messages \
-  -H "Content-Type: application/json" \
-  -d '{"model":"claude-opus-4-7","messages":[{"role":"user","content":"hi"}],"max_tokens":10}'
-
-# OpenAI
-curl -s -H "Authorization: Bearer your-api-key-1" \
-  http://localhost:8317/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"gpt-5.5","messages":[{"role":"user","content":"hi"}],"max_tokens":10}'
-```
-
-## Updating to New Models
-
-When new Claude or OpenAI models launch, you don't need to rebuild or reinstall anything:
-
-1. Make sure CLIProxyAPI is up to date: `brew upgrade cliproxyapi`
-2. Restart the proxy: `brew services restart cliproxyapi`
-3. Check available models with the `/v1/models` endpoint
-4. Add the new model to your `settings.json`
-
-Factory picks up config changes automatically -- no restart needed on the Droid side either.
-
-## Troubleshooting
-
-### "BYOK Error: 404"
-
-Check these in order:
-
-1. **Proxy running?** -- `brew services list | grep cliproxyapi`
-2. **API key matches?** -- The `apiKey` in `settings.json` must match an entry in your proxy's `api-keys` list in `cliproxyapi.conf`
-3. **baseUrl has /v1?** -- Must be `http://localhost:8317/v1`, not `http://localhost:8317`
-4. **Model available?** -- Query `/v1/models` to verify the model exists on your proxy
-5. **Correct config file?** -- Use `settings.json` (camelCase), not the legacy `config.json` (snake_case)
-6. **Correct provider?** -- `anthropic` for Claude, `openai` for GPT
-
-### OAuth token expired
-
-Re-authenticate:
+You can also leave Droid out and call the proxy directly:
 
 ```bash
-cliproxyapi login claude
-cliproxyapi login codex
+curl -s http://localhost:8317/v1/messages \
+  -H "Authorization: Bearer $CLIPROXY_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"claude-opus-5-6","max_tokens":20,"messages":[{"role":"user","content":"hi"}]}'
 ```
 
-Tokens are saved to `~/.cli-proxy-api/` and picked up automatically.
+If this one answers and Droid does not, the problem is in `settings.json`.
 
-### Model not appearing in Factory selector
+## When a new model comes out
 
-Check JSON syntax in `settings.json`. Factory watches this file and should detect changes within seconds. Verify all required fields are present: `model`, `baseUrl`, `apiKey`, and `provider`.
+```bash
+brew upgrade cliproxyapi
+brew services restart cliproxyapi
+```
 
-### "Invalid API key" from proxy
+Check `/v1/models` again, and add the new name to `settings.json`.
 
-The proxy validates every request against its `api-keys` list. Make sure the `apiKey` in your Factory config matches exactly. You can edit the list in `cliproxyapi.conf` if needed.
+If you use Claude Code and not Droid, I have written about [using a Codex subscription in Claude Code and Conductor](/blog/codex-subscription-claude-code-conductor/) as well.
+
+## Sources
+
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI)
+- [Factory BYOK documentation](https://docs.factory.com/cli/byok/overview)
+- [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)

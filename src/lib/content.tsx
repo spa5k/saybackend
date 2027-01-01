@@ -160,13 +160,13 @@ function getTranslation(locale: Locale, id: string) {
 }
 
 const readingTimes: Record<string, number> = {
-  '2025-jun-uuidv7-postgres': 17,
+  '2025-jun-uuidv7-postgres': 8,
   '2026-jan-recreating-planetscale-pg-strict-in-rust': 13,
   '2026-jan-zustand-url-state-sharing': 2,
   '2024-aug-nextjs-electron-server-components': 7,
   '2024-jun-golang-dockerfile-optimized': 6,
   '2024-jun-saybackend-changelog': 1,
-  '2024-sep-nextjs-deploy-any-server': 14,
+  '2024-sep-nextjs-deploy-any-server': 7,
   '2025-feb-text-chunking-rag-systems': 6,
   '2025-jan-kafka-docker-kraft-mode': 4,
   '2026-feb-happycontext-wide-logging': 4,
@@ -177,7 +177,7 @@ const readingTimes: Record<string, number> = {
   '2026-oct-prompt-caching-agent-harnesses': 17,
   '2026-jan-saybackend-changelog': 1,
   '2026-jun-conductor-claude-code-cliproxyapi': 6,
-  '2026-may-cliproxyapi-factory-byok': 5,
+  '2026-may-cliproxyapi-factory-byok': 4,
   '2026-nov-saybackend-redesign': 5,
   '2026-dec-postgresql-19-backend-engineers': 7,
   '2026-dec-self-host-nextjs-16': 8,
