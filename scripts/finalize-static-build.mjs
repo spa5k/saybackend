@@ -25,9 +25,29 @@ await Promise.all(
   }),
 )
 
+// Search engines reject the sitemap when a lastmod is not a real ISO date.
+function isIsoDate(value) {
+  const time = Date.parse(`${value}T00:00:00Z`)
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    !Number.isNaN(time) &&
+    new Date(time).toISOString().startsWith(value)
+  )
+}
+
+const sitemap = await readFile(new URL('sitemap-0.xml', output), 'utf8')
+const invalidDates = Array.from(
+  sitemap.matchAll(/<loc>([^<]*)<\/loc>\s*<lastmod>([^<]*)<\/lastmod>/g),
+).filter(([, , lastmod]) => !isIsoDate(lastmod))
+if (invalidDates.length > 0) {
+  throw new Error(
+    `Invalid sitemap lastmod (use YYYY-MM-DD in frontmatter):\n` +
+      invalidDates.map(([, loc, date]) => `  ${loc}: ${date}`).join('\n'),
+  )
+}
+
 // The search index must hold the published posts and nothing else: the same
 // set of posts as the blog pages in the sitemap.
-const sitemap = await readFile(new URL('sitemap-0.xml', output), 'utf8')
 const publishedSlugs = new Set(
   Array.from(
     sitemap.matchAll(/<loc>[^<]*\/blog\/([^/<]+)\/<\/loc>/g),

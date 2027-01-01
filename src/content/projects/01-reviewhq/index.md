@@ -2,7 +2,7 @@
 title: "ReviewHQ"
 seoTitle: "ReviewHQ: AI Review Platform for eCommerce Sites"
 description: "ReviewHQ is a SaaS app that improves eCommerce reviews with autocomplete, spam checks, LLM support, topic extraction, and customer insight reports."
-date: "05/06/2024"
+date: "2024-06-05"
 applicationCategory: "BusinessApplication"
 ---
 
